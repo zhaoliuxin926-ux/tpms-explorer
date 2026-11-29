@@ -160,12 +160,12 @@
    },
    "strength_EXPL": {
     "date": "2026-11-29",
-    "note": "Explicit C3D10M 双点塑性段（p70/p50，--strain 0.45 --explicit 5ms --mass-dt 2e-7），平台窗能量比达标（ALLKE/ALLIE max 0.78%/0.48%），两例密实化段单元翻转截断（42.6%/45.0%）；判读按预注册表：Rp0.2 偏差 +8.6%/+11.0%（p50 越带→不升档挂第三点），平台应力 +3.5%/−0.7% 双点强核验",
-    "rp02_MPa": { "p70": 2.768, "p50": 8.117 },
-    "plateau_MPa": { "p70": 4.987, "p50": 16.84 },
+    "note": "Explicit C3D10M 三点塑性段（p70/p60/p50，--strain 0.45 --explicit 5ms --mass-dt 2e-7），平台窗能量比三例达标（ALLKE/ALLIE max 0.78%/0.81%/0.48%），p70/p50 密实化截断（42.6%/45.0%）、p60 全程 45.0%；判读按预注册表：Rp0.2 偏差 +8.6%/+9.4%/+11.0%（前两点带内、p50 越带→维持不升档，三点同号 ~10% 偏移归因交 Gemini 卡）；平台应力 +3.5%/−3.5%/−0.7% 三点强核验；E* 同律差 −2.3%/−2.8%/−3.3%——历史 −17% 判为旧 21 点粗曲线口径 artifact",
+    "rp02_MPa": { "p70": 2.768, "p60": 5.051, "p50": 8.117 },
+    "plateau_MPa": { "p70": 4.987, "p60": 9.442, "p50": 16.84 },
     "curves": "sim/csv_archive/*EXPL45*.csv",
     "report": "docs/fit-report-expl-t4.md",
-    "authority": "docs/fea-calibration.md T4 EXPL 注记"
+    "authority": "docs/fea-calibration.md T4 EXPL 三点节"
    }
   },
   "T4_abaqus_rego": {

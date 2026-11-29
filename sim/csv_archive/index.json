@@ -1,16 +1,16 @@
 {
  "schema": "tpms-csv-archive-index-v1",
  "generatedAt": "2026-11-29",
- "totalFiles": 41,
- "validCurveCount": 24,
+ "totalFiles": 43,
+ "validCurveCount": 26,
  "emptyStubCount": 17,
  "emptyStubNote": "仅含表头+原点 1 个数据点（SHA256-16 全同），源 ODB 无有效增量帧；dc_p2v2/v3/v4 已由 sim/out/*.log 证实为 pre.exe 输入处理失败作业，其余 ODB 已于 bf3b60e 删除无法回查——均不构成标定证据",
- "iso13314ExtractedCount": 9,
+ "iso13314ExtractedCount": 11,
  "countsByCategory": {
   "ABAQUS_Standard_RVE_calibration": 25,
   "ABAQUS_Explicit_k2_12.5664mm_Es2000MPa": 10,
   "T4_blind_validation_8mm_Es2000MPa": 2,
-  "T4_EXPL_blind_8mm_Es2000MPa": 4
+  "T4_EXPL_blind_8mm_Es2000MPa": 6
  },
  "records": [
   {
@@ -950,7 +950,65 @@
     "energyW_MJ_m3": 6.86
    },
    "guardNote": "HISTORY 顶面逐节点求和通道（~2000 点分辨率对照）；Rp0.2 与 FIELD 路径差 <0.3%"
+  },
+  {
+   "file": "gyroid_k2_R20_p60_EXPL45_curve.csv",
+   "bytes": 3930,
+   "sha256_16": "88beb316a1ce188a",
+   "points": 200,
+   "valid": true,
+   "category": "T4_EXPL_blind_8mm_Es2000MPa",
+   "solver": "ABAQUS Explicit (C3D10M, 5 ms, mass-dt 2e-7, contact mu=0.3, eps 45% FULL RUN, Es=2000 MPa)",
+   "dimensionSource": "csv_header",
+   "specimenMm": {
+    "lengthMm": 8,
+    "widthMm": 8,
+    "thicknessMm": 8
+   },
+   "epsMax": 0.45,
+   "stressPeak_MPa": 8.94,
+   "regime": "iso13314_full",
+   "E_lin_MPa": null,
+   "iso13314": {
+    "E_eff_MPa": 253.22,
+    "Rp02_MPa": 5.05,
+    "firstPeak_MPa": 8.94,
+    "plateau_MPa": 9.44,
+    "densificationStatus": "not-observed",
+    "densificationStrain": null,
+    "energyW_MJ_m3": 3.97
+   },
+   "guardNote": null
+  },
+  {
+   "file": "gyroid_k2_R20_p60_EXPL45_hist.csv",
+   "bytes": 37846,
+   "sha256_16": "288534925dc64238",
+   "points": 2000,
+   "valid": true,
+   "category": "T4_EXPL_blind_8mm_Es2000MPa",
+   "solver": "ABAQUS Explicit (C3D10M, 5 ms, mass-dt 2e-7, contact mu=0.3, eps 45% FULL RUN, Es=2000 MPa)",
+   "dimensionSource": "csv_header",
+   "specimenMm": {
+    "lengthMm": 8,
+    "widthMm": 8,
+    "thicknessMm": 8
+   },
+   "epsMax": 0.45,
+   "stressPeak_MPa": 8.94,
+   "regime": "iso13314_full_hist_res",
+   "E_lin_MPa": null,
+   "iso13314": {
+    "E_eff_MPa": 253.95,
+    "Rp02_MPa": 5.05,
+    "firstPeak_MPa": 8.94,
+    "plateau_MPa": 9.44,
+    "densificationStatus": "not-observed",
+    "densificationStrain": null,
+    "energyW_MJ_m3": 3.97
+   },
+   "guardNote": "HISTORY 顶面逐节点求和通道（2000 点分辨率对照）；Rp0.2 与 FIELD 路径差 <0.1%"
   }
  ],
- "categoryNote": "2026-11-29 增 T4_EXPL_blind_8mm_Es2000MPa（4 条）：Explicit 双点塑性段（p70 42.6% 截断/p50 45.0% 截断，均密实化段单元翻转终止），能量审计 sim/out/*.energy.json，事件溯源 sim/out/jobs.jsonl"
+ "categoryNote": "2026-11-29 增 T4_EXPL_blind_8mm_Es2000MPa（6 条）：Explicit 三点塑性段（p70 42.6% 截断/p50 45.0% 截断/p60 45.0% 全程），能量审计 sim/out/*.energy.json，事件溯源 sim/out/jobs.jsonl"
 }
