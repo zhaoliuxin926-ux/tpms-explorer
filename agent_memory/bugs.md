@@ -237,6 +237,13 @@
 - **卡 B M-2（✅ 定案：维持现状方案）**：Gemini 裁定 WebCrypto non-extractable 根本不可行（同源脚本可 decrypt 或 hook fetch——与本仓预判一致）；现状方案=纯前端零后端约束下工程最优解；WebCrypto 加密=假阳性安全不推荐；唯一低成本加固=Custom Domain 独立 Origin（零代码建议，SECURITY.md 已补）。M-2 从"留拍板"结案。
 - **卡 C E5（✅ 11-22 已落地，见下节）**：Gemini 双轨混合方案=物理水位硬熔断（RSS 80%/磁盘 2GB）+泄漏令牌桶（非对称衰减防死循环）+80% 软警告注入（与本仓 E2E warnSlow 80% 预警线方法论独立同构）；硬熔断留 95% 红线。~~立项与否仍等拍板~~——11-22 落地版按"未要求的可配置性"精简：泄漏桶不做，物理水位取 freemem<15%/statfs<2GiB（见下节）。
 
+## 2026-11-29 EXPL 双点批新观察与安全处理
+
+- **【观察登记】历史 −17% E* 差疑似旧粗曲线口径 artifact**：T4 同网格 EXPL vs Standard LE 实测差仅 −2.1%~−3.8%（133.1 vs 138.29 / 416.0 vs 425.0），远小于旧三点标定的 Explicit−Standard −17%；疑似旧 21 点曲线 toe 段欠采样高估斜率或试样尺寸效应（12.57 vs 8 mm）。未改变现有律；Gemini 卡 2 待外裁（collab/gemini/2026-11-29-expl-t4-card.md）。
+- **【环境注意】ABAQUS 作业 .env 转储泄漏面**：abaqus.bat 启动时把全进程环境（含 API key 类变量）写入 `<job>.env`（已实证 p70_LE 旧 .env 含 6 行 key 类变量；该文件已删，git 历史零命中从未入库）。处置铁律：**ABAQUS 命令一律 `env -u <KEY>...` 剥离敏感变量后启动**（本批两算例实证零转储）。
+- **【已修正】任务书 0.30 应变与 fit-batch 0.40 门槛冲突**：勘误入任务书顶部（0.30→0.45，历史标定口径），`experimental-fit.ts:295` 门槛行为未动（src 只读）。
+- **EXPL 双点判读**（详见 fea-calibration.md「T4 EXPL 双点」节）：Rp0.2 p70 +8.6% 带内/p50 +11.0% 越带→**不升不降**（预注册表第二档），挂第三点（p60/k3）；平台律双点强核验。质量缩放初始 59–62×/终止 95–101×（能量比全达标 0.5% 级，披露口径见 Gemini 卡 3）。
+
 ## 2026-11-22 E5 联合算力预算终局收口（✅ 落地：会话级跨批累积+物理水位+80% 软警告）
 - **开放面重界定**：单批 Σperiods³≤4096 自 2026-11-08 在位（探针 17/17 常驻）——真开放面=**跨批累积**（llm-agent --max-rounds≤8 轮×每批 4096=32768 单位逃逸）+执行面物理资源无守。
 - **落地（Gemini 卡 C 双轨收窄版）**：①validateToolCalls 增 opts.budgetAlreadyUsed 累积参数（cap=8×4096=32768 红线，缺省零行为漂移）+budgetUsed 回传；②llm-agent 执行环重活前物理水位（os.freemem/total<15% 或 statfs 剩余<2GiB→fail-closed exit 5，探测失败 fail-open 披露）；③80% 软警告注入末条工具反馈（模型下一轮可见可自调——与 E2E warnSlow 80% 预警线同构）；④JSON 汇总增 budgetUsed/budgetCap。**泄漏桶按"未要求的可配置性"精简裁定不做**（CLI 会话短生命周期≤8 轮，回血机制无消费者）。

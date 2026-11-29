@@ -157,6 +157,15 @@
     "t1_powerlaw_MPa": 139.79,
     "deviation": "-1.07%",
     "note": "四级对标 T4 vs T1 首个真数据交叉——0.9914·ρ̂^2.2028 幂律在独立 FEA 链上复现"
+   },
+   "strength_EXPL": {
+    "date": "2026-11-29",
+    "note": "Explicit C3D10M 双点塑性段（p70/p50，--strain 0.45 --explicit 5ms --mass-dt 2e-7），平台窗能量比达标（ALLKE/ALLIE max 0.78%/0.48%），两例密实化段单元翻转截断（42.6%/45.0%）；判读按预注册表：Rp0.2 偏差 +8.6%/+11.0%（p50 越带→不升档挂第三点），平台应力 +3.5%/−0.7% 双点强核验",
+    "rp02_MPa": { "p70": 2.768, "p50": 8.117 },
+    "plateau_MPa": { "p70": 4.987, "p50": 16.84 },
+    "curves": "sim/csv_archive/*EXPL45*.csv",
+    "report": "docs/fit-report-expl-t4.md",
+    "authority": "docs/fea-calibration.md T4 EXPL 注记"
    }
   },
   "T4_abaqus_rego": {
