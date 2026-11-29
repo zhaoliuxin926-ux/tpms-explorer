@@ -14,12 +14,12 @@
 
 ## OF 口径双证
 
-1. **动量守恒闭合 103.6%**：∫wall p·n_x（+1.685）− ∫wall w_x（−1.415）= 3.100 vs ΔP·A_fluid_inlet = 0.30917 × 9.679 = 2.992（mm⁴/s² 原始运动学单位 @case 流速）。注意 RHS 必须用**流体入口面**（A = Q/v_in = 9.679 mm²），非整箱截面 16 mm²。残余 3.6% = A_fluid 贴面估计 + 惯性通量（~0.02%）+ 端面黏性（~0.4%）。审计脚本：`working/scratch/momentum_audit.py`。
+1. **动量守恒闭合 103.6%**：∫wall p·n_x（+1.685）− ∫wall w_x（−1.415）= 3.100 vs ΔP·A_fluid_inlet = 0.30917 × 9.679 = 2.992（mm⁴/s² 原始运动学单位 @case 流速）。注意 RHS 必须用**流体入口面**（A = Q/v_in = 9.679 mm²），非整箱截面 16 mm²。残余 3.6% = A_fluid 贴面估计 + 惯性通量（~0.02%）+ 端面黏性（~0.4%）。审计脚本：`sim/cfd/momentum_audit.py`。
 2. **直管解析锚 0.999**：同一 snappy+FO 提取链在 anchor-1 直管（R=π mm，体力驱动）上 |WSS| mean = 1.2706 vs 解析 τ = G·R/2 = 1.2723 mm²/s² → ratio 0.999（判读表预注册于提取前）。资产：`sim/cfd/anchor1/`。
 
 ## COMSOL 7.03% 低偏披露（随附口径）
 
-COMSOL mean(d()) 边界梯度评估在光滑圆柱直管上低估 **−28%**（动量法庭：ρG·V = 1.578e-7 N vs τ·A_w = 1.105e-7 N，30% 力赤字在 p0 双零+惯性 ~3% 下无处可去）。其 gyroid 值 1.89 mPa 带同族低偏，故窗口比 7.03% 系统性偏低。引用时若并列必须附本节披露。直管对照资产：`working/scratch/mph_anchor_pipe.py` + `sim/out/comsol_t4/anchor_pipe_comsol.mph`。
+COMSOL mean(d()) 边界梯度评估在光滑圆柱直管上低估 **−28%**（动量法庭：ρG·V = 1.578e-7 N vs τ·A_w = 1.105e-7 N，30% 力赤字在 p0 双零+惯性 ~3% 下无处可去）。其 gyroid 值 1.89 mPa 带同族低偏，故窗口比 7.03% 系统性偏低。引用时若并列必须附本节披露。直管对照资产：`sim/mph/mph_anchor_pipe.py` + `sim/out/comsol_t4/anchor_pipe_comsol.mph`。
 
 ## 体素 34.76% DO-NOT-CITE
 

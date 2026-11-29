@@ -40,10 +40,11 @@
    "fdDarcy_R20_kappaLU": 0.51524,
    "fdDarcy_R20_diffusiveTortuosity": 1.3586,
    "forchheimer_selfConsistency": {
-    "inputs": "T3 WSL OpenFOAM13 实测双点压降（v1=1.0 mm/s, ΔP1=30.907 Pa; v2=10.0 mm/s, ΔP2=309.171 Pa）",
-    "uiComputed_K_int_mm2": 0.000141,
-    "uiParameters": "L=3.0 mm（探针未传 specimen_size_mm，回退 periods×1mm）, μ=1.45 mPa·s（面板默认）——与 T3 RVE 口径 L=4.0 mm（k_cfd=1）、μ=0.89 mPa·s 不一致；UI 四位小数显示为 0.0001",
-    "verdict": "NOT_INDEPENDENT——输入即 T3 数据，只验证面板公式与单位链，不构成 T2 对 T3 的独立渗透率验证"
+    "inputs": "T3 WSL OpenFOAM13 实测双点压降（v1=1.0 mm/s, ΔP1=0.030917 Pa; v2=10.0 mm/s, ΔP2=0.309171 Pa；×1000 修正后值，见 T3 行 correctionLog）",
+    "uiComputed_K_int_mm2": 0.1407,
+    "uiParameters": "L=3.0 mm（探针未传 specimen_size_mm，回退 periods×1mm）, μ=1.45 mPa·s（面板默认）——与 T3 RVE 口径 L=4.0 mm（k_cfd=1）、μ=0.89 mPa·s 不一致；UI 四位小数显示为 0.1407",
+    "verdict": "NOT_INDEPENDENT——输入即 T3 数据，只验证面板公式与单位链，不构成 T2 对 T3 的独立渗透率验证",
+    "correctionLog": "2026-11-29 修正：2026-11-16 采集时输入为 T3 ×1000 修正前误值（ΔP1=30.907 Pa），面板算得 0.000141 mm²；现按修正后 ΔP 与同一 UI 默认参数重算 K=μ·v·L/ΔP=0.1407 mm²（按 T3 口径 L=4.0 mm、μ=0.89 mPa·s 即 0.1152 mm²，与 T3 行对上）——公式级重算，未重跑浏览器采集"
    },
    "assessment": {
     "ordering": "homog(82.15) < DT_R8(100.35) < T4_ABAQUS_C3D10(138.29) ≈ T1_powerlaw(139.79) < T2_R20_KUBC(310.03) MPa",
@@ -106,11 +107,44 @@
    "disclosure": "链路贯通冒烟档——体素 Brinkman 近似求解器双向失真实证：直管解析锚 ΔP 高估 31×、gyroid RVE ΔP 低估 413×（K 反向 322×）——K/β 数值不可信，仅验链路；修复属研究级批次，见 bugs.md"
   },
   "T4_comsol_62": {
-   "status": "READY_COMPILED",
+   "status": "SUPERSEDED",
    "javaPath": "sim/out/rve_real_comsol/comsol/TpmsComsol_fluid_gyroid_network_k1_R20_p70_cs4.java",
    "compiled": true,
    "executed": false,
-   "disclosure": "COMSOL 6.2 Model Java 已生成并 comsolcompile 通过（分钟级）；batch 实算（小时级）待用户拍板"
+   "disclosure": "COMSOL 6.2 Model Java 路线：已生成并 comsolcompile 通过（分钟级）但未实算；2026-11-21 流体侧实算改由 MPh 路线完成（见 T4_comsol_mph），本路线不再计划批实算"
+  },
+  "T4_comsol_mph": {
+   "status": "REAL_SOLVED",
+   "solverTier": "comsol_62_mph",
+   "script": "sim/mph/mph_t4_fluid.py",
+   "caliber": "与 T3 同 STL（gyroid network k1 R20 p70 cs4 rve1）；L=4.0 mm, eps=0.70106, μ=0.89 mPa·s；inlet velocity | outlet p=0 | sides symmetry | wall no-slip",
+   "K_bc_mm2": 0.11472,
+   "K_flux_mm2": 0.0694,
+   "crossCheck": {
+    "t3_K_mm2": 0.11515,
+    "deviation": "0.4%"
+   },
+   "dp_Pa": {
+    "v1_1mms": 0.031031,
+    "v3_5mms": 0.195497,
+    "v2_10mms": 0.512896
+   },
+   "linearity": "dp2/dp1=16.53（非 10）=真 Forchheimer 惯性；三点二次律 3% 内自洽",
+   "beta_m1": 562.7,
+   "betaNote": "OF13 真流速 10 mm/s 独立点 0.519067 Pa，与 COMSOL 0.512896 Pa 差 1.2%",
+   "wss": {
+    "mean_mPa_v1": 1.898,
+    "max_mPa_v1": 20.76,
+    "wssOsteogenicWindowPct": 7.03,
+    "status": "DISCLOSE_ONLY",
+    "note": "BL 4 层 vs 2 层 mean −0.7%/max −3.6%（壁面收敛）；但 COMSOL 直管锚 ratio 0.701（mean(d()) 梯度 −28% 低偏）→ 仅随附披露，可引单值见 T3_wsl_openfoam13.wss_v1_of_face"
+   },
+   "surfaceAudit": {
+    "stlWall_mm2": 47.568,
+    "comsolWall_mm2": 47.741,
+    "diff": "+0.4%"
+   },
+   "disclosure": "口径与窗口终判见 docs/cfd-wss-window-caliber.md；原始数据 sim/out/comsol_t4/t4_summary.json（gitignored）"
   },
   "T4_abaqus": {
    "status": "REAL_SOLVED",
@@ -135,6 +169,7 @@
   "WSL K=0.115 mm² vs R48 曲线 −22%（粗网格+部分 BL+侧壁口径，方向一致）",
   "ΔP₁:ΔP₂=1:10 精确线性（Fo=0.00035）=达西区自洽验证",
   "T4 ABAQUS 静态弹性实算闭环：E_eff=138.29 MPa vs T1 幂律 −1.07%（R²=1.0）；p2 生成器 *STEP 缺 INC 缺陷修复（LE 模式 INC=1000）",
-  "T2 浏览器链路打通（2026-11-16，2026-11-19 勘误）：修复 t2_browser_probe 静态服务路径误指后，harness E2E（DT 折算 100.35 MPa）与 R=20 体素内核（KUBC 310.03 MPa、FD-Darcy kappaLU=0.51524）均可运行。T2 为降阶代理层：KUBC 值为粗网格上界（T4 的 2.24 倍），Forchheimer 一项以 T3 压降为输入属自洽回代、非独立验证；四级中具备定量可信度的仍是 T1 与 T4 力学交叉（−1.07%）及 T3 OpenFOAM 渗透率"
+  "T2 浏览器链路打通（2026-11-16，2026-11-19 勘误）：修复 t2_browser_probe 静态服务路径误指后，harness E2E（DT 折算 100.35 MPa）与 R=20 体素内核（KUBC 310.03 MPa、FD-Darcy kappaLU=0.51524）均可运行。T2 为降阶代理层：KUBC 值为粗网格上界（T4 的 2.24 倍），Forchheimer 一项以 T3 压降为输入属自洽回代、非独立验证；四级中具备定量可信度的仍是 T1 与 T4 力学交叉（−1.07%）及 T3 OpenFOAM 渗透率",
+  "T4 流体侧 COMSOL MPh 实算闭环（2026-11-21 实算，2026-11-29 回填）：K 双口径与 T3 差 0.4%；β=562.7 m⁻¹ 为真 Forchheimer 惯性（OF 独立点差 1.2%）；WSS 窗口口径分歧经动量守恒审计定案——可引单值 29.4%（OF 面元），COMSOL 7.03% 为低偏口径仅随附披露"
  ]
 }
