@@ -146,10 +146,9 @@
 - **三修链**：①waitForFunction 第二位是 arg 非 options（240s 预算被丢成页面参数，45s 默认接管）→ 改 waitForSelector；②测试重试环×应用递减重导=级联放大（5→4→3→2 计数链，诊断 {'cell':'2','card':true} 实锤）→ 单步确定性；③300ms 快照窗内卡片重显=k4 重导快速失败的正确应用行为 → 断言收敛至不变量（cell<5=行动开火实锤），本地 30 PASS。
 - **【已定案 2026-11-21 c0fae75】diamond k4 导出快速失败矛盾**：净室复现导出成功——与 10-24 导出门矩阵"diamond k1-4 救回"一致，矩阵无辜；B6 级联轨迹中的 k4 连续拒产=行动钮竞态（400ms 盲等审计跑在旧网格）的次生症状，awaitNextRebuild 修复后消失。不阻塞门禁。
 
-## 2026-11-29 CI macOS llm_provider_selftest 单平台红（✅ 已判别：VM 瞬态，深水风暴家族第三例）
-- **现象**：run 46264133728（22bf25d 规整批）macOS 单平台红于 llm_provider_selftest（M3 拦截器自检），windows/ubuntu 同树绿；本批改动=agent_memory 文档+sim 工具脚本（agent 代码零接触）。
-- **判别**：三查排除链（改动面不触该门/失败门为离线自检本机 win32 复跑 104 PASS 全绿/同树双平台绿）+ workflow_dispatch fresh run 46268034974（全新 VM 同树）**三平台全绿**。
-- **定案**：VM 局部瞬态（深水风暴家族，继 11-07 ubuntu #ob-next、11-21 windows H4 后第三例）；非回归非 runner 换代，纪律不变（fresh run 判别、不同 VM 重试防自我复制）。
+## 2026-11-29 CI macOS llm_provider_selftest 单平台红（✅ 11-30 判别翻转+已修：非瞬态，见上方「E5b 水位守卫误熔断 mock 通道」段）
+- **首犯误判记录**：22bf25d 首犯时三查+fresh run 绿曾判"VM 瞬态第三例"——**该判别不成立**（fc170ed 二犯 fresh VM 复现翻转判别；artifact 日志定位=水位误熔断 mock 的真回归，已修）。误判教训：高方差边界条件下 fresh 单次绿不能定案瞬态，先拉 artifact 级日志看断言级失败。
+- ~~定案：VM 局部瞬态~~（原记录作废，保留作判别过程留痕）
 
 ## 2026-11-21 CI windows H4 预算超时一例（✅ 已判别：VM 瞬态，深水风暴家族）
 - **现象**：run 44853705119（841e436）windows 单平台 harness_ui_check 红——H4 水平集拓扑优化 waitForFunction 157.6s > 150s 预算（超 5%），macos/ubuntu 同树绿；同 push 内容的 docs-only 头（9495770）重跑亦绿（Pages）。
@@ -178,6 +177,14 @@
 - **【环境注意】ABAQUS 作业 .env 转储泄漏面**：abaqus.bat 启动时把全进程环境（含 API key 类变量）写入 `<job>.env`（已实证 p70_LE 旧 .env 含 6 行 key 类变量；该文件已删，git 历史零命中从未入库）。处置铁律：**ABAQUS 命令一律 `env -u <KEY>...` 剥离敏感变量后启动**（本批两算例实证零转储）。
 - **【已修正】任务书 0.30 应变与 fit-batch 0.40 门槛冲突**：勘误入任务书顶部（0.30→0.45，历史标定口径），`experimental-fit.ts:295` 门槛行为未动（src 只读）。
 - **EXPL 三点判读**（详见 fea-calibration.md「T4 EXPL 三点」节）：Rp0.2 +8.6%/+9.4%/+11.0%（p70/p60/p50，前两点带内、p50 越带）→**维持不升档**（预注册第三点规则；三点同号 ~10% 偏移归因交 Gemini 卡 1——形式散点/实质系统性偏移并存披露）；平台律三点全带内强核验（+3.5%/−3.5%/−0.7%）；**−17% E* 之谜判决=旧 21 点粗曲线口径 artifact**（p60 同律差 −2.8% vs 旧 −14.9%，Explicit E* 律降级历史口径，Gemini 卡 2 复核）。质量缩放初始 59–62×/91×（p60 网格细）、终止 95–114×（能量比全达标 0.5% 级，披露口径见 Gemini 卡 3）。
+
+## 2026-11-30 【✅ 已修】E5b 水位守卫误熔断 mock 通道——macOS CI 三犯（判别教训：先拉 artifact 日志再判瞬态）
+- **症状**：macOS llm_provider_selftest 单平台红三犯（22bf25d/fc170ed push+fc170ed fresh），失败 1/50 唯一门；首犯曾误判瞬态（fresh 单次绿佐证不足）。
+- **根因**（fc170ed fresh 复现+artifact 日志定位）：E5b 水位守卫（llm-agent.mjs:294，11-22 落地）把 `tpms_pareto` 列入重活名单——**mock 通道的 S1 pareto 解析代理也被守卫**×macos-latest runner（7GB）freemem 在 15% 边界方差 → mock 执行 exit 5（水位 fail-closed）→ 会话文件未落盘 → selftest:311 `JSON.parse(rf(sess))` **裸崩 ENOENT**，104 断言面截断在崩溃点，错误面只剩 ENOENT 无诊断（排查多绕两轮：首犯判瞬态、二犯才拉 artifact）。
+- **修复**（llm-agent+selftest 两文件）：①mock 通道豁免水位（守卫本意=真实执行面防护，mock 毫秒级零资源；注释载明三犯史）；②selftest S1 段兜底（`ef(sess)` 检查+FAIL 时合成骨架，断言面完整跑完不裸崩，exit≠0 附 stderr 摘要 120 字符）。零门禁数变化（S1 断言本身即 mock 豁免行为钉；E5b 三钉在 validateToolCalls 层不受影响）。
+- **验证**：本机 selftest 104/0+parity 337/0（llm-agent 无 src 引用仅注释对应，dist 零漂移）+schema 55/0+docs 349/0；**macOS CI 恢复=真实验证点**（本机资源充足无法自然触发水位，mock 豁免路径与真实路径的守卫代码体未动仅前置 provider 条件）。
+- **教训入账**：①CI 失败判别**先拉 artifact 级日志**（job 日志被 `tail -n 60` 截断只剩横幅，断言级输出在 `audit-<os>` artifact）再判瞬态——高方差边界条件下 fresh 单次绿不能定案；②水位类环境守卫落地时先想 CI runner（天然低资源环境）会否触发；③测试内子进程断言失败后禁止裸读产物文件（兜底+结构化 FAIL）。
+
 
 ## 2026-11-29 【登记待办】UI 屈服强度显示口径与标定 σys 不一致（src 只读未动）
 - **现象**：`BASE_YIELD_STRENGTH.polymer=50`（gibson-ashby.ts:122，UI 物理面板基体屈服）vs 标定/fit-batch 口径 σys=55 MPa（示例 PLA，docs/fea-calibration.md+fit-batch.mjs:236）——同一 ρ̄ 下 UI 显示的屈服强度比标定口径系统性低 ~9%（50/55）。幂律本身以 σys 归一（0.54·ρ̄^2.02），两口径换算自洽，仅显示端不一致。

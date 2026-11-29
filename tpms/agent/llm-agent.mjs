@@ -289,8 +289,11 @@ async function main() {
     const roundExecuted = [];
     heavyTotal += verdict.budgetUsed ?? 0;
     for (const call of verdict.calls) {
-      // E5b 物理水位：重活执行前检查（list 等轻工具豁免）
-      if (['tpms_mesh', 'tpms_scenario', 'tpms_pareto'].includes(call.name)) {
+      // E5b 物理水位：重活执行前检查（list 等轻工具豁免；mock 通道豁免 2026-11-30——mock/解析代理
+      // 毫秒级零物理资源消耗，熔断属过度防护；macos-latest runner（7GB）freemem 在 15% 边界方差致
+      // S1 mock 执行 exit5 三犯（22bf25d/fc170ed 各一，fresh VM 复现判非瞬态）。守卫本意=真实执行面
+      // 防护（Gemini 卡 C），mock 不在防护对象内）
+      if (a.provider !== 'mock' && ['tpms_mesh', 'tpms_scenario', 'tpms_pareto'].includes(call.name)) {
         const guardReason = resourceGuard();
         if (guardReason) {
           console.error(`✗ 资源水位拦截 [r${round}] ${call.name}: ${guardReason}——请清理中间产物/释放内存后重试（exit 5）`);

@@ -307,14 +307,20 @@ const mkCall = (name, args) => [{ function: { name, arguments: JSON.stringify(ar
       }) },
     });
     let s1 = null; try { s1 = JSON.parse(r1.stdout); } catch { /* */ }
-    ok('S1 会话首跑新建+pareto 落推荐集（exit0）', r1.status === 0 && s1?.ok && ef(sess), `exit=${r1.status}`);
-    const stored = JSON.parse(rf(sess, 'utf8'));
-    ok('S1 会话带版本与几何语义标签（原子 JSON）', stored.schemaVersion === 1 && typeof stored.geometrySemantics === 'string' && stored.geometrySemantics.length > 0);
-    ok('S1 推荐候选含代理来源披露（S3 口径随快照）', stored.recommendations.length === 1 && stored.recommendations[0].candidates.length === 3
+    ok('S1 会话首跑新建+pareto 落推荐集（exit0）', r1.status === 0 && s1?.ok && ef(sess), `exit=${r1.status}${r1.status !== 0 ? ' stderr=' + String(r1.stderr || '').slice(0, 120) : ''}`);
+    // S1 子进程 exit≠0（如 E5b 水位熔断 exit5）时会话文件不存在——兜底避免裸崩 ENOENT 吞掉后续
+    // 全部断言（2026-11-30 macOS runner 三犯实锤：裸崩把 104 断言截断在崩溃点，错误面只剩 ENOENT
+    // 无诊断信息，排查多绕两轮）。结构化 FAIL 保留完整断言面
+    const stored = ef(sess) ? JSON.parse(rf(sess, 'utf8')) : null;
+    ok('S1 会话带版本与几何语义标签（原子 JSON）', stored !== null && stored.schemaVersion === 1 && typeof stored.geometrySemantics === 'string' && stored.geometrySemantics.length > 0);
+    ok('S1 推荐候选含代理来源披露（S3 口径随快照）', stored !== null && stored.recommendations.length === 1 && stored.recommendations[0].candidates.length === 3
       && /解析代理/.test(stored.recommendations[0].source));
-    ok('S1 会话不含 API key 字段', !/api[_-]?key/i.test(rf(sess, 'utf8')));
+    ok('S1 会话不含 API key 字段', stored !== null && !/api[_-]?key/i.test(rf(sess, 'utf8')));
     // S2 最小旅程：手搓可控候选（gyroid p0.7 k3）→ 指代构建（确定性，不经模型）
-    const crafted = JSON.parse(rf(sess, 'utf8'));
+    // S1 FAIL 时以最小骨架兜底，让 S2+ 段跑完断言面（精确值断言自然 FAIL，不裸崩）
+    const crafted = stored !== null
+      ? JSON.parse(rf(sess, 'utf8'))
+      : { schemaVersion: 1, geometrySemantics: 's1-failed-fallback', recommendations: [] };
     crafted.recommendations.push({
       id: 'r2', createdAt: '2026-10-11T00:00:00Z', tool: 'tpms_pareto',
       input: { targetE: 2, targetKappaM2: 5e-9, top: 2 }, reachable: true,
