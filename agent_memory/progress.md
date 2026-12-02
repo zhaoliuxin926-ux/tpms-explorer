@@ -1,15 +1,15 @@
 # progress — 当前任务进度
 
-> ## 🔖 新会话开工指引（2026-11-29 规整版 · T3 修正/E5/对抗审查收口后销账）
+> ## 🔖 新会话开工指引（2026-12-02 交接版 · EXPL 三点/B1/E5b 修复收官后）
 >
-> - **仓库态**：v1.3.0 正式发布（tag v9.5.0），11-21 两弧+11-21 深夜~11-22 三批+11-29 残留销账批 7d7d722 全绿收官；**11-29 下午 EXPL 塑性段双点实跑批完成**（判读 Rp0.2 p70 带内/p50 越带→不升档挂第三点；工作树以推送后 CI 为准），**50 门 CI 三平台与 Pages 全绿**（每次提交后均经权威复取 `gh run view --json conclusion`，不信守望退出码单源）。**宿舍机开工：fetch + reset --hard origin/main**。
+> - **仓库态**：HEAD `e94226b`（2026-11-30），工作树净、本地=远端；v1.3.0 正式发布（tag v9.5.0）；**11-29~30 收官四批**：残留销账批 7d7d722 → EXPL 塑性段三点实跑 d100e20 → 计划队列 ffcbe58 → B1 T 敏感性闭环 fc170ed → E5b 水位守卫 mock 通道豁免修复 e94226b（macOS CI 三犯根因），**50 门 CI 三平台与 Pages 全绿**（每次提交后均经权威复取 `gh run view --json conclusion`，不信守望退出码单源）。**宿舍机开工：fetch + reset --hard origin/main**。
 >
 > ### 各线终态（五线全绿或自持）
 >
 > | 线 | 终态 |
 > |---|---|
 > | **CFD 标定线** | 完全自持（三层交付+口径三层+机制证据链，详 11-15 摘要）；**11-21 增 T4 COMSOL 弧**：MPh 全链配方（**已收编入库 sim/mph/mph_t4_fluid.py**——原 working/scratch 仅宿舍机可见，11-21 同步审计发现跨机引用悬空后收编+动量审计范式 sim/cfd/momentum_audit.py 同批入库）、K 双口径双解 0.4% 互证（K=0.11517 mm²）、真 Forchheimer β≈500-583 m⁻¹（β√K=0.19 落 Ergun 带）、WSS 窗口终判 **29.4% 可引**（口径披露 docs/cfd-wss-window-caliber.md） |
-> | **四级对标** | T1/T2/T3/T4 全量真数据齐（E_eff 包络与 T2 降阶披露详 archive/progress_2026-11-late.md）；**T3 rve1 报告层 ×1000 单位坑已修正执行（05251cd：K=1.1515e-7 m²、ΔP 0.030917/0.309171 Pa、β=null、WSS 改引 OF 面元 4.44 mPa/29.4%）**；T4 流体侧真数据=COMSOL MPh/OF 双解互证（11-29 回填报告 T4_comsol_mph 行） |
+> | **四级对标** | T1/T2/T3/T4 全量真数据齐（E_eff 包络与 T2 降阶披露详 archive/progress_2026-11-late.md）；**T3 rve1 报告层 ×1000 单位坑已修正执行（05251cd：K=1.1515e-7 m²、ΔP 0.030917/0.309171 Pa、β=null、WSS 改引 OF 面元 4.44 mPa/29.4%）**；T4 流体侧真数据=COMSOL MPh/OF 双解互证（11-29 回填报告 T4_comsol_mph 行）；**T4 固体侧塑性段三点已实跑（11-29/30，EXPL 高分辨率）**：Rp0.2 +8.6/+9.4/+11.0% 维持不升档（归因卡 Gemini）、平台律三点带内、T=5ms 口径稳定（B1） |
 > | **平台线** | Phase 2-5 全链 50 门三平台绿；**11-21 UX 打磨弧**：拦截三段式卡片（blockCard.ts+行动钮竞态修复 awaitNextRebuild）+B6 行为断言钉 fix_check（守卫 30）+NL 气泡重建指示（elapsed 诚实版）+NL 抽屉 45↔85vh+推荐文案程序化派生；fix_check 30/harness 38 PASS；**11-21 深夜~11-22**：安全面三修（11f7bdc：M-1 桥预算 NaN/M-3 枚举裸信任/M-4 导入域钳制）+E5 联合算力预算终局（bfe2832/507ba16：会话级累积红线 32768+重活前物理水位 fail-closed+80% 软警告，selftest 104；首推 parity 红=schema-core 进浏览器 bundle 的单源盲区） |
 > | **架构沉淀** | agent-architecture.md + DeepSeek 调研归档 + 37 曲线谱系索引 + 流程铁律（本周期新增五条见下） |
 > | **外评通道+工具链** | Gemini 咨询在案；三轨网格器全实证（nTop 棱柱/COMSOL MPh 全链/OF snappy 定案）；OF13+COMSOL 6.2 双求解器动量审计范式落地 |
@@ -18,12 +18,12 @@
 >
 > 1. ~~**T3 ×1000 权威数据修正**~~（**11-21 已执行 05251cd**：报告 T3 行 K_m2/ΔP/β/WSS 修正+SI 面核对；11-29 销账批清掉报告 T2 段旧压降残留并回填 T4_comsol_mph 行）
 > 2. ~~**EXPL 链塑性段实跑**~~（**11-29 完成+同日第三点**：T4 三点 C3D10M 5ms/2e-7/μ0.3，能量判据三例达目标档 0.5% 级（p60 全程 45% 零截断）；**判读 Rp0.2 +8.6%/+9.4%/+11.0%（前两点带内、p50 越带）→ 维持不升档**（按预注册第三点规则；三点同号 ~10% 偏移归因交 Gemini 卡）；**平台律三点全带内强核验**；**−17% E* 之谜判决=旧 21 点粗曲线口径 artifact**（p60 同律差 −2.8% vs 旧 −14.9%，Explicit E* 律 0.81·ρ̄^2.19 降级历史口径）。明细 fea-calibration.md「T4 EXPL 三点」节+fit-report-expl-t4.md+jobs.jsonl 3 行）
-> 3. **Rp0.2 系统性 ~10% 偏移归因（A 线·卡 Gemini 答复）**：三点同号 +8.6/+9.4/+11.0%，卡 collab/gemini/2026-11-29-expl-t4-card.md 待用户代贴；**决策树**：答复"维持不升档"→披露定稿闭环／"三点重拟合"→0.54/2.02 换新参数+gibson-ashby.ts 更新（src 批，与 B3 合并过门禁）／"补第四点"→k3 p60 EXPL（~4h 机时）或 ρ̄=0.35/0.45 新点
+> 3. **A 线·Rp0.2 系统性 ~10% 偏移归因**（三点同号 +8.6/+9.4/+11.0%；卡 collab/gemini/2026-11-29-expl-t4-card.md 待用户代贴，12-02 核对尚无答复文件）。**不等 Gemini 可做的两步**：**A0 零机时自查增补（~20min）**=旧→新同点对照（数据已在 docs/fit-report-expl.md 旧三点 vs docs/fit-report-expl-t4.md 新三点）：T1 律对旧标定点复现差 −2.0%/−1.8%/+0.2%，新链相对旧数据 Rp0.2 +6.5/+7.5/+11.2%、E\* +15.5/+14.3/+18.3%、平台 +1.8/−5.6/+0.2% ⇒ **偏移=旧→新数据位移，律拟合误差排除**；余下二选一（旧 21 点欠采样 vs 试样/网格口径 12.57→8mm）由 **A1 判别点裁决（本机·~40-60min 机时·建议首做）**：旧口径 p60（k2 R24 无 --cell-size=12.57mm 盒，~212k 单元）p0+p1 确定性再生，其余参数与 T4 EXPL 逐位同（0.45/5ms/2e-7/μ0.3，FIELD 200+HISTORY 2000）；**预注册（出数前落笔）**：E\*(复跑) 落 253±5% → 分辨率 artifact 坐实（卡 2 判决成立），Rp0.2≈5.05 → 偏移同为旧欠采样；落 222±5% → **卡 2 判决翻案**（试样/网格口径效应，公开文档结论须改写）；两带之间 → 两因并存如实披露。**决策树（Gemini 答复后）**：答复"维持不升档"→披露定稿闭环／"三点重拟合"→0.54/2.02 换新参数+gibson-ashby.ts 更新（src 批）／"补第四点"→并入 B2（k3 p60 EXPL 一石二鸟）
 > 4. ~~**B1 T 敏感性对照**~~（**11-30 闭环**：T=10/20ms 两点，E*/Rp0.2 漂移 −1.67%/−0.35% <2% 双点→**"T=5ms 口径稳定"声明成立**；弹性段 19%→4.8%→1.2% 单调收敛纪律达标；新观察=密实化失稳启动应变随 T 变长反而提前 42.6%→38.3%→36.1%（前兆污染 T10/T20 平台窗，5ms 基线代表平台窗准静态性）。fea-calibration 待办 1 销账）
-> 5. **B2 k3 收敛单点（本机可排·~2h 机时）**：k3 cs4mm Standard 静态 5%（p0 k=3 --cell-size 4 再生 ~420k 单元+p1+p2 LE deck），判据=E*(k3) vs E*(k2)=253.2 差 <3% → "适用域 k≥2"升级实测结论（fea-calibration 待办 2）
-> 6. **B3 逆设计代理同源核对（src 批·1-2h）**：inverse-design.ts C1_MAP 仍是旧 GA 0.38 档 vs 主面板 0.9914 换代口径（差 2.70×，文件头宣称同源失实）——单源修复+门禁连带（inverse_design_audit GUARD 27+docs+双壳重建同步）；**与 A 线"三点重拟合"合并执行更优**（同动 gibson-ashby.ts，一次过门禁）
-> 7. **S1 上机解冻**（卡用户）/ **LLM key 跨源实测**（卡用户）/ **博客四待发**
-> 8. **导出门矩阵 JSON 化**（低优——下次导出门矩阵重测时顺手落 JSON；~~k6_tolerance_table 入包~~ 11-21 证伪降级；NL 抽屉拖拽手势维持低优）
+> 5. **B2 k3 收敛单点（本机可排·~1.5h 求解+网格·无依赖）**：**改走 EXPL 同口径**（原写"Standard 静态"却拿 EXPL 口径的 253.2 作对照=口径错配，且 k2 p60 Standard 从未跑过、归档无该曲线）——`python sim/p0_generate.py --type gyroid --structure network --k 3 --R 20 --por 0.60 --cell-size 4 --out sim/out/rve_real_abq/gyroid_k3_R20_p60_cs4mm.stl`（12mm 盒，每周期分辨率与 k2 R20 相同→单元尺寸不变、质量缩放应与 k2 同级）→ `p1_mesh.py <stl>`（缺省参数，同 k2 p60）→ p2 同 T4 EXPL 参数；预计 ~423k C3D10M（k2 p60 125,446 单元/1536s@4cpus→~86min）、ODB ~19GB（D: 余 203G）；**同口径基线=k2 p60 EXPL（E\* 253.2/Rp0.2 5.051/σpl 9.442，全程零截断）**；**预注册**：|E\*(k3)/E\*(k2)−1|<3% → "适用域 k≥2"升实测结论（fea-calibration 待办 2），Rp0.2/σpl 差并排披露不作门槛；若 Rp0.2 偏移在 k3 仍 ≈+9% → 偏移与 k 无关
+> 6. ~~**B3 逆设计代理同源核对**~~（**12-02 销账·错排**：该 2.70× 是 10 月底 Codex 发现的逆设计自备 C1_MAP（gyroid 0.3）分叉，**11-01 e1c1733 已单源化**（diff 实证：删自备 C1_MAP 改消费 gibsonAshby；当时验证 14.277≡14.277），α 兑现核对 10 月 7b82533 已闭环；11-30 排队时照搬 fea-calibration 未划销的陈旧待办 3，未核销账状态。数值复核 inverse/panel=1.000000 九格（gyroid/diamond/schwarz×p50/60/70））→ **B3′ 真非同源点（src 批·可选·宿舍机可做）**：`phononic-bandgap.ts` 声速标定 E\*=0.3·E0·ρ̄²（红队 H M3 在案）vs 主口径 0.9914·ρ̂^2.2028——ρ̄=0.4 处 5.28 vs 14.32 GPa（2.71×）、声速/频率整体 ×1.65；头注「低估 ~12.5%」是相对旧 0.38 的过期口径；改动须回归门禁 34 频散锚点（18 断言）+docs/platform 重建
+> 7. **用户侧**：Gemini 卡 1/2/3 代贴（A 线决策树前置）/ S1 上机解冻 / LLM key 跨源实测 / 博客四待发
+> 8. **低优**：导出门矩阵 JSON 化（下次导出门矩阵重测时顺手）；UI 屈服显示口径（BASE_YIELD_STRENGTH.polymer=50 vs 标定 σys=55，约 −9%，src 批+产品决策，见 bugs.md）；inverse-design.ts 头注两处过期字样（:7 公式行 `C1·(1−P)²`、:12 `1.02·ρ̄^2.25` 旧口径，下次 src 批顺手）；p1_mesh.py/p2_static_setup.py docstring 过期；cae-daemon EXPL 路线未实跑；可选扩展=diamond T4 口径 EXPL 三点（强度侧现仅旧口径两点不入库）；~~k6_tolerance_table 入包~~ 11-21 证伪降级；NL 抽屉拖拽手势维持低优
 >
 > ### 铁律速查（本周期沉淀，合并版）
 >
@@ -31,7 +31,7 @@
 > - **预注册判读表**：归属判决先写表后提取（防事后合理化；WSS 归属判决全流程实效）
 > - **playwright JS `waitForFunction` 第二位是 arg 非 options**：时序预算走 waitForSelector 或三参形式（CI CPU 慢机超时教训）
 > - **解析锚 BC 等价性必须与被测方同构**：体力+周期≠压差短管（入口发展段损失 ~30%）
-> - **动手前先 grep 现状**：队列项可能已被并行会话落地（批次三主体在役教训）
+> - **动手前先 grep 现状**：队列项可能已被并行会话落地（批次三主体在役教训），也可能早已修复而未划销（11-30 把 fea-calibration 陈旧待办 3「逆设计 2.70×」原样排进队列，实为 11-01 e1c1733 已修）——待办文字与代码注释都不是证据，核法=同文档后文+`git log -S`+数值探针
 > - **提交暂存核对**：commit 前 `git status --short`+`git diff --cached --stat` 双核对（1477845 事故）
 > - **试错时间盒 15 分钟**：超盒必须产出中间证据或停（守望型豁免）
 > - **钉串穷举验证**：从被钉源码正则提取验证，不凭记忆手抄
@@ -42,6 +42,8 @@
 > - **构建/历史重写/物理量纲**：见 archive/progress_2026-11-early.md 铁律段（仍有效）
 > - **单源文件=任何消费面的构建触发器**：src 直引的单源（如 tpms/agent/schema-core.mjs 进浏览器 bundle）一改，全部消费面须同步重建（docs/platform）——"agent 侧不触 platform"假设不成立（507ba16 parity 三平台红事故）
 > - **推送前查在跑 run**：`gh run list --limit 3` 确认无 in_progress——concurrency cancel-in-progress 会吞掉判别 run（T3 判别 run 44925208856 被取消事故）
+> - **单平台 CI 红先拉 artifact 日志再判瞬态**：`gh run download <id> -n audit-<os> -D <dir>`（须在仓库目录内执行）读 `ci_gates_<os>.log`；fresh dispatch 单次绿在高方差边界条件下不充分（11-29/30 macOS E5b 三犯：freemem 15% 边界+mock 通道被误守）
+> - **ABAQUS 启动前剥 key 类环境变量**：`env -u <KEY> … cmd.exe /c "... abaqus.bat ..."`（ABAQUS 把进程环境转储进 `<job>.env`，实证剥除后零转储）；带授权头的 .dat/.msg/.sta/.log 只留 gitignored sim/out
 >
 > ### 近期摘要（压缩版，明细见 archive/progress_2026-11-late.md）
 >
@@ -50,6 +52,7 @@
 > - **11-21**：**T4 COMSOL MPh 实跑批闭环**（K 双口径 0.4% 互证+T3 ×1000 坑机制实锤+真 Forchheimer β≈500-583+窗口 29.4% 终判+披露文档 docs/cfd-wss-window-caliber.md）+**平台 UX 打磨弧**（拦截三段式卡片+B6 门钉 30+NL 重建指示+NL 抽屉+派生文案+卡片行动钮竞态修复 awaitNextRebuild）+**Gemini 三卡裁定落地续批三**（qstar 逐字核验闭环=几何层 26 族全覆盖收口/M-2 定案维持现状+SECURITY 补 Custom Domain/E5 双轨方案入库待拍板）+**UX 全站走查批 79bc59d**（16 处 aria-label 错贴修复+minWallMm/minThroatMm NaN 归一披露字符串——bugs.md 11-11 登记销账+walkthrough 实证导出反馈/NL 钳制/制造检查/Pareto 扫描全链反馈在位）+**Pareto hover 通俗解读批 079cf5a**（前沿点 hover 取舍语义行=三目标相对前沿分位派生+族分组行标签 nowrap；自查题自决=(b) 通俗解释优先）+**残余整理**（保守删除 ~30M 可再生件，双判决现场保留）
 > - **11-21 深夜~11-22**：第一性原理对抗审查收口（几何探针 88/88 收编入库 75598fa+安全三修 11f7bdc+Gemini 三卡裁定 a1846c1）+**T3 ×1000 权威修正执行**（05251cd：p3 单位链修复+报告 T3 行重导出）+**E5 联合算力预算终局**（bfe2832 落地→首推 parity 三平台红→单源盲区修复 507ba16→销账 4f839e0）
 > - **11-29**：**残留销账批**（报告 T2 段旧压降按修正值重算 0.1407 mm²+correctionLog 留痕／`T4_comsol_62` 置 SUPERSEDED+回填 `T4_comsol_mph` 行／交接文档销账／`mph_anchor_pipe.py` 补收编 sim/mph/+口径文档指针改入库路径），纯文档/数据/脚本入库批（src 零改动）+**EXPL 塑性段三点实跑批**（T4 p70/p60/p50 C3D10M 5ms：能量 0.5% 级三例达标、p60 全程零截断、Rp0.2 三点 +8.6/+9.4/+11.0% 维持不升档、平台律三点强核验、−17% E* 判决=旧粗曲线口径 artifact；新工具 p2_energy_audit.py+提取器元数据/HISTORY 通道；安全处理=ABAQUS .env 泄漏面剥除+含 key 旧 .env 删除）+**规整批**（bugs.md 10 月已定案 8 段 74 行保真迁 archive/bugs_2026-10.md 主文件 256→186 行／gen_csv_archive_index.mjs 收编 sim/／scratch 冗余 11 件删／可再生 bdf+msh 9 件删 sim/out 346→277MB）
+> - **11-29 深夜~11-30**：计划队列重排（ffcbe58）→ EXPL 第三点 p60 收官（d100e20：全程 45% 零截断、Rp0.2 +9.4% 带内→维持不升档、−17% E\* 判决=旧粗曲线口径 artifact、Explicit E\* 律降级历史口径）→ B1 T 敏感性闭环（fc170ed：T=10/20ms 漂移 <2%，"T=5ms 口径稳定"成立；密实化失稳启动随 T 变长提前=新观察未深究）→ macOS llm_provider_selftest 三犯根因修复（e94226b：E5b 水位守卫误熔断 mock 通道→豁免+selftest 兜底，三平台绿）；**12-02 交接勘误**：队列 B3「逆设计 2.70×」销账（11-01 已修）+B2 对照口径修正（EXPL 同口径）+新增 A0/A1（旧→新同点对照与旧口径复跑判别点）
 >
 > ## 详细历史
 >
