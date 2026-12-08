@@ -1,16 +1,17 @@
 /**
- * main.mjs — TPMS Explorer Electron 主进程（M3 桌面壳）
+ * main.mjs — TPMS Explorer Electron 主进程（M3 桌面壳 + Antigravity 返工）
  *
  * 安全红线（验收一票否决）：
  *  - webPreferences: contextIsolation:true / nodeIntegration:false / sandbox:true
  *  - 仅 preload 白名单 IPC；所有路径规范化 + 越界校验
  *  - 子进程一律 execFile/spawn 传参数组，shell:false，严禁字符串拼接
- *  - 退出时清理 cae-daemon / CLI 子进程，零僵尸
+ *  - 退出时关闭 HTTP 服务并清理 cae-daemon / CLI 子进程
  */
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -31,9 +32,17 @@ let projectPath = null;
 let projectDirty = false;
 let caeDaemon = null;
 let caeDaemonUrl = null;
+let appUiRoot = null;
+let appOrigin = null;
+let staticServer = null;
 const liveChildren = new Set();
 
 // ── 路径安全 ─────────────────────────────────────────────
+function normKey(p) {
+  const abs = path.resolve(p);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
 function normalizeSafe(p, { mustExist = false } = {}) {
   if (typeof p !== 'string' || !p || p.includes('\0')) {
     throw new Error('非法路径');
@@ -42,7 +51,11 @@ function normalizeSafe(p, { mustExist = false } = {}) {
     throw new Error('路径禁止包含 ..（目录穿越）');
   }
   const abs = path.resolve(p);
-  const ok = [...allowedRoots].some((root) => abs === root || abs.startsWith(root + path.sep));
+  const absKey = normKey(abs);
+  const ok = [...allowedRoots].some((root) => {
+    const rootKey = normKey(root);
+    return absKey === rootKey || absKey.startsWith(rootKey + path.sep);
+  });
   if (!ok) {
     throw new Error(`路径越界：${abs}`);
   }
@@ -80,29 +93,97 @@ function killTracked() {
   }
 }
 
-// ── UI 加载 ─────────────────────────────────────────────
-function uiIndexHtml() {
+/** 子进程环境：剥离 API_KEY / SECRET / TOKEN / BYO_KEY 类敏感键 */
+function sanitizedEnv() {
+  const out = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/API_KEY|SECRET|TOKEN|BYO_KEY/i.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+// ── UI 根与进程内静态 HTTP（P0：file:// 会触发 3D 遮罩）──
+function resolveAppUiRoot() {
   const candidates = [
-    path.join(REPO_ROOT, 'docs', 'platform', 'index.html'),
-    path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist', 'index.html'),
-    path.join(process.resourcesPath || '', 'app-ui', 'index.html'),
+    path.join(REPO_ROOT, 'docs', 'platform'),
+    path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist'),
+    path.join(process.resourcesPath || '', 'app-ui'),
   ];
   for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c;
+    if (c && fs.existsSync(path.join(c, 'index.html'))) return path.resolve(c);
   }
   throw new Error('未找到前端构建产物（请先在 tpms/tpms-platform 执行 npx vite build）');
 }
 
-function uiHarnessHtml() {
-  const candidates = [
-    path.join(REPO_ROOT, 'docs', 'platform', 'harness.html'),
-    path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist', 'harness.html'),
-    path.join(process.resourcesPath || '', 'app-ui', 'harness.html'),
-  ];
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c;
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.map': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function startStaticServer(uiRoot) {
+  const root = path.resolve(uiRoot);
+  const rootKey = normKey(root);
+  const server = http.createServer((req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      let rel = decodeURIComponent(url.pathname);
+      if (rel === '/') rel = '/index.html';
+      if (rel.includes('\0') || rel.includes('..')) {
+        res.writeHead(400).end('bad path');
+        return;
+      }
+      const abs = path.resolve(path.join(root, rel.replace(/^[/\\]+/, '')));
+      const absKey = normKey(abs);
+      if (absKey !== rootKey && !absKey.startsWith(rootKey + path.sep)) {
+        res.writeHead(403).end('forbidden');
+        return;
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        res.writeHead(404).end('not found');
+        return;
+      }
+      const ext = path.extname(abs).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      fs.createReadStream(abs).pipe(res);
+    } catch {
+      res.writeHead(500).end('error');
+    }
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    // 仅本机回环；端口 0 = 随机空闲端口
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({ server, origin: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+function closeStaticServer() {
+  if (staticServer) {
+    try { staticServer.close(); } catch { /* ignore */ }
+    staticServer = null;
+    appOrigin = null;
   }
-  return null;
 }
 
 function repoTpmCli() {
@@ -135,14 +216,14 @@ function refreshTitle() {
   mainWindow.setTitle(`${name}${dirty} — TPMS Explorer`);
 }
 
-// ── 工具链探测 ─────────────────────────────────────────
+// ── 工具链探测（P1：工位机路径兼容，shell:false）────────
 async function tryVersion(cmd, args) {
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       shell: false,
       timeout: 8000,
       windowsHide: true,
-      env: { ...process.env },
+      env: sanitizedEnv(),
     });
     const text = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
     return text.split(/\r?\n/)[0]?.slice(0, 120) || 'ok';
@@ -151,41 +232,94 @@ async function tryVersion(cmd, args) {
   }
 }
 
-async function probeLocalToolchain() {
-  const pyVer = await tryVersion('python', ['--version']);
-  // Gmsh：可执行名可能是 gmsh / gmsh.bat，或仅以 Python 包形式存在
-  let gmshVer = (await tryVersion('gmsh', ['--version']))
+/** .bat 需经 cmd.exe /c（仍为参数数组，无 shell 字符串拼接） */
+async function tryBat(pathBat, args) {
+  return tryVersion('cmd.exe', ['/c', pathBat, ...args]);
+}
+
+async function detectGmsh() {
+  let v = (await tryVersion('gmsh', ['--version']))
     || (await tryVersion('gmsh.bat', ['--version']));
-  if (!gmshVer && pyVer) {
-    gmshVer = await tryVersion('python', ['-c', 'import gmsh; print("gmsh-py", getattr(gmsh, "__version__", "ok"))']);
+  if (!v) {
+    v = await tryVersion('python', ['-c', 'import gmsh; print("gmsh-py", getattr(gmsh, "__version__", "ok"))']);
   }
-  if (!gmshVer) {
-    // 常见 Python Scripts 目录兜底（Windows 安装布局）
-    const pyRoots = [
-      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python'),
-      'C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python',
-    ];
-    for (const root of pyRoots) {
-      if (!fs.existsSync(root)) continue;
-      for (const ent of fs.readdirSync(root)) {
-        const scripts = path.join(root, ent, 'Scripts');
+  if (!v) {
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const pyRoot = path.join(localApp, 'Programs', 'Python');
+    if (fs.existsSync(pyRoot)) {
+      for (const ent of fs.readdirSync(pyRoot)) {
+        const scripts = path.join(pyRoot, ent, 'Scripts');
         for (const name of ['gmsh.bat', 'gmsh.exe', 'gmsh']) {
           const g = path.join(scripts, name);
-          if (fs.existsSync(g)) {
-            // .bat 需经 cmd /c 执行；仍为参数数组，无字符串拼接
-            gmshVer = await tryVersion(process.platform === 'win32' ? 'cmd.exe' : g,
-              process.platform === 'win32' ? ['/c', g, '--version'] : ['--version']);
-            if (gmshVer) break;
-          }
+          if (!fs.existsSync(g)) continue;
+          v = name.endsWith('.bat') ? await tryBat(g, ['--version']) : await tryVersion(g, ['--version']);
+          if (v) break;
         }
-        if (gmshVer) break;
+        if (v) break;
       }
-      if (gmshVer) break;
     }
   }
-  const abqVer = await tryVersion('abaqus', ['information=release']);
-  const ofVer = await tryVersion('simpleFoam', ['-help']);
-  const comsolVer = await tryVersion('comsol', ['-version']);
+  return v;
+}
+
+async function detectAbaqus() {
+  // PATH 中的 abaqus / abaqus.bat
+  let v = await tryVersion('abaqus', ['information=release'])
+    || await tryBat('abaqus', ['information=release']);
+  if (v) return v;
+  const guesses = [
+    'D:\\SIMULIA\\Commands\\abaqus.bat',
+    'C:\\SIMULIA\\Commands\\abaqus.bat',
+    path.join('D:', 'SIMULIA', 'Commands', 'abaqus.bat'),
+    path.join('C:', 'SIMULIA', 'Commands', 'abaqus.bat'),
+  ];
+  for (const g of guesses) {
+    if (!fs.existsSync(g)) continue;
+    v = await tryBat(g, ['information=release']);
+    if (v) return v;
+  }
+  return null;
+}
+
+async function detectComsol() {
+  let v = await tryVersion('comsol', ['-version']);
+  if (v) return v;
+  const roots = [
+    'D:\\Program Files\\COMSOL',
+    'C:\\Program Files\\COMSOL',
+    'C:\\Program Files\\COMSOL Multiphysics',
+    path.join(os.homedir(), 'Program Files', 'COMSOL'),
+  ];
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    for (const ent of fs.readdirSync(root)) {
+      const exe = path.join(root, ent, 'Multiphysics', 'bin', 'win64', 'comsol.exe');
+      if (fs.existsSync(exe)) {
+        v = await tryVersion(exe, ['-version']);
+        if (v) return v;
+      }
+    }
+  }
+  return null;
+}
+
+async function detectOpenfoam() {
+  let v = await tryVersion('simpleFoam', ['-help']);
+  if (v) return v;
+  // Windows：WSL 只读检查（短超时；无 WSL 快速回落）
+  if (process.platform === 'win32') {
+    v = await tryVersion('wsl.exe', ['-e', 'sh', '-lc', 'command -v simpleFoam || ls -d /opt/openfoam* 2>/dev/null | head -1']);
+    if (v && !/not recognized|failed|WSL/i.test(v)) return v;
+  }
+  return null;
+}
+
+async function probeLocalToolchain() {
+  const pyVer = await tryVersion('python', ['--version']);
+  const gmshVer = await detectGmsh();
+  const abqVer = await detectAbaqus();
+  const ofVer = await detectOpenfoam();
+  const comsolVer = await detectComsol();
   return [
     {
       id: 'python',
@@ -234,7 +368,7 @@ async function startCaeDaemon() {
     const child = spawn(process.execPath, [daemon], {
       shell: false,
       cwd: path.dirname(daemon),
-      env: { ...process.env, CAE_DAEMON_PORT: String(port), ELECTRON_RUN_AS_NODE: '1' },
+      env: { ...sanitizedEnv(), CAE_DAEMON_PORT: String(port), ELECTRON_RUN_AS_NODE: '1' },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -249,7 +383,6 @@ async function startCaeDaemon() {
         caeDaemonUrl = null;
       }
     });
-    // 轻量就绪探测
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 150));
       try {
@@ -290,6 +423,7 @@ function registerIpc() {
         });
         if (r.canceled || !r.filePath) return { ok: false, canceled: true };
         target = r.filePath;
+        // 仅主进程原生对话框可写入 allowedRoots / projectPath
         allowPathRoot(target);
       }
       const abs = normalizeSafe(target);
@@ -312,6 +446,7 @@ function registerIpc() {
       });
       if (r.canceled || !r.filePaths?.[0]) return { ok: false, canceled: true };
       const abs = r.filePaths[0];
+      // 仅主进程原生对话框可写入 allowedRoots / projectPath
       allowPathRoot(abs);
       const text = fs.readFileSync(normalizeSafe(abs, { mustExist: true }), 'utf8');
       projectPath = abs;
@@ -326,7 +461,12 @@ function registerIpc() {
   ipcMain.handle('tpms:exportFile', async (_e, opts) => {
     try {
       const defaultName = String(opts?.defaultName ?? 'export.bin');
-      if (/[\\/:*?"<>|]/.test(path.basename(defaultName))) {
+      const safeName = path.basename(defaultName);
+      // 强制 basename；带目录分隔或非法名直接拒
+      if (defaultName !== safeName || safeName === '.' || safeName === '..' || !safeName) {
+        return { ok: false, error: '文件名非法（须为纯文件名，不含路径分隔符）' };
+      }
+      if (/[\\/:*?"<>|]/.test(safeName)) {
         return { ok: false, error: '文件名含非法字符' };
       }
       const subDir = String(opts?.subDir ?? 'exports').replace(/[\\/]/g, '');
@@ -346,16 +486,18 @@ function registerIpc() {
         const dir = path.join(path.dirname(projectPath), subDir);
         fs.mkdirSync(dir, { recursive: true });
         allowPathRoot(dir);
-        const out = path.join(dir, defaultName);
+        const out = path.join(dir, safeName);
         const abs = normalizeSafe(out);
         fs.writeFileSync(abs, buf);
         return { ok: true, path: abs };
       }
-      // 无工程时与 Web 下载对等：直接落到固定导出目录（不弹对话框打断流程）
-      const dir = path.join(app.getPath('documents'), 'TPMS Exports', subDir || '');
+      // 无工程时与 Web 下载对等：落到固定导出目录（不弹对话框打断流程）
+      const docsRoot = app.getPath('documents');
+      allowPathRoot(docsRoot);
+      const dir = path.join(docsRoot, 'TPMS Exports', subDir || '');
       fs.mkdirSync(dir, { recursive: true });
       allowPathRoot(dir);
-      const abs = normalizeSafe(path.join(dir, defaultName));
+      const abs = normalizeSafe(path.join(dir, safeName));
       fs.writeFileSync(abs, buf);
       return { ok: true, path: abs };
     } catch (e) {
@@ -374,7 +516,14 @@ function registerIpc() {
       const porosity = Number(params?.porosity);
       const periods = Number(params?.periods);
       const resolution = Number(params?.resolution);
-      if (!type || !Number.isFinite(porosity) || !Number.isFinite(periods) || !Number.isFinite(resolution)) {
+      const mode = String(params?.mode ?? 'solid_network');
+      const container = String(params?.container ?? 'cube');
+      // 枚举型参数白名单字符集（防注入）
+      const tokenRe = /^[a-z0-9_-]{1,40}$/i;
+      if (!tokenRe.test(type) || !tokenRe.test(mode) || !tokenRe.test(container)) {
+        return { ok: false, summary: 'type/mode/container 参数非法' };
+      }
+      if (!Number.isFinite(porosity) || !Number.isFinite(periods) || !Number.isFinite(resolution)) {
         return { ok: false, summary: '参数不完整' };
       }
       if (!Number.isInteger(periods) || periods < 1 || periods > 12) {
@@ -383,12 +532,9 @@ function registerIpc() {
       if (!Number.isInteger(resolution) || resolution < 48 || resolution > 128) {
         return { ok: false, summary: 'resolution 须为 48~128 整数（CLI 帽）' };
       }
-      const mode = String(params?.mode ?? 'solid_network');
-      const container = String(params?.container ?? 'cube');
       const specimen = params?.specimenSizeMm == null ? null : Number(params?.specimenSizeMm);
       const suggested = String(params?.suggestedName ?? `tpms-${type}-R${resolution}.stl`);
 
-      // 输出目录：工程 exports/ 或临时目录
       let outDir;
       if (projectPath) {
         outDir = path.join(path.dirname(projectPath), 'exports');
@@ -398,7 +544,11 @@ function registerIpc() {
         fs.mkdirSync(outDir, { recursive: true });
       }
       allowPathRoot(outDir);
-      const safeName = path.basename(suggested).replace(/[\\/:*?"<>|]/g, '_');
+      const rawName = path.basename(suggested);
+      const safeName = rawName.replace(/[\\/:*?"<>|]/g, '_');
+      if (!safeName || safeName === '.' || safeName === '..') {
+        return { ok: false, summary: '输出文件名非法' };
+      }
       const outFile = normalizeSafe(path.join(outDir, safeName));
 
       const cli = repoTpmCli();
@@ -418,18 +568,10 @@ function registerIpc() {
       }
 
       const result = await new Promise((resolve) => {
-        // shell:false + 参数数组（严禁拼接命令行字符串）
         const child = spawn(process.execPath, args, {
           shell: false,
           cwd: path.dirname(cli),
-          env: {
-            ...process.env,
-            ELECTRON_RUN_AS_NODE: '1',
-            // 剥离 key 类环境变量，防泄漏进子进程
-            OPENAI_API_KEY: '',
-            ANTHROPIC_API_KEY: '',
-            BYO_KEY: '',
-          },
+          env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' },
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -474,13 +616,15 @@ function registerIpc() {
     return { ok: true };
   });
 
+  // 安全：禁止渲染进程改 projectPath / allowedRoots；仅更新展示标题中的文件名
   ipcMain.handle('tpms:setProjectLabel', (_e, opts) => {
     const label = String(opts?.label ?? '');
-    if (label) {
-      allowPathRoot(label);
-      try { projectPath = normalizeSafe(label); } catch { /* keep old */ }
-    }
-    refreshTitle();
+    // 仅取 basename 作为展示名，绝不 allowPathRoot / 绝不改 projectPath
+    const base = label ? path.basename(label) : '';
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: true };
+    const dirty = projectDirty ? ' *' : '';
+    const name = base || (projectPath ? path.basename(projectPath) : '未命名工程');
+    mainWindow.setTitle(`${name}${dirty} — TPMS Explorer`);
     return { ok: true };
   });
 
@@ -495,7 +639,13 @@ function registerIpc() {
   });
 }
 
-// ── 菜单 ───────────────────────────────────────────────
+// ── 菜单（P1：主进程直接 loadURL，保证 harness ↔ explorer 双向）──
+function navigateApp(target) {
+  if (!mainWindow || mainWindow.isDestroyed() || !appOrigin) return;
+  const file = target === 'harness' ? 'harness.html' : 'index.html';
+  void mainWindow.loadURL(`${appOrigin}/${file}`);
+}
+
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -510,7 +660,7 @@ function buildMenu() {
             projectPath = null;
             projectDirty = false;
             refreshTitle();
-            mainWindow?.webContents.reload();
+            navigateApp('explorer');
           },
         },
         {
@@ -554,14 +704,16 @@ function buildMenu() {
       label: '视图(&V)',
       submenu: [
         {
+          id: 'nav-explorer',
           label: '工程探索器',
           accelerator: 'CmdOrCtrl+1',
-          click: () => { mainWindow?.webContents.send('tpms:navigate', 'explorer'); },
+          click: () => navigateApp('explorer'),
         },
         {
+          id: 'nav-harness',
           label: 'AI / CAE 驾驶舱',
           accelerator: 'CmdOrCtrl+2',
-          click: () => { mainWindow?.webContents.send('tpms:navigate', 'harness'); },
+          click: () => navigateApp('harness'),
         },
         { type: 'separator' },
         { role: 'reload' },
@@ -649,7 +801,6 @@ function createWindow() {
     },
   });
 
-  // 外链一律交系统浏览器
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       void shell.openExternal(url);
@@ -657,23 +808,22 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  // 仅允许同源 appOrigin 内导航（explorer ↔ harness）
   mainWindow.webContents.on('will-navigate', (e, url) => {
-    // 仅允许本地 file 导航（探索器 ↔ 驾驶舱）
-    if (!url.startsWith('file://')) e.preventDefault();
+    if (!appOrigin || !url.startsWith(appOrigin + '/')) {
+      e.preventDefault();
+    }
   });
 
-  const index = uiIndexHtml();
-  void mainWindow.loadFile(index);
+  if (!appUiRoot || !appOrigin) throw new Error('app UI HTTP 服务未就绪');
+  void mainWindow.loadURL(`${appOrigin}/index.html`);
+  projectDirty = false;
   refreshTitle();
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
-
-// ── 渲染进程菜单消息 ───────────────────────────────────
-// menu-save / menu-save-as / project-loaded 均经 preload 转发到 window 自定义事件，
-// 供共享前端 runtime-adapter / main.ts 消费（sandbox 下渲染进程无 ipcRenderer）。
 
 // ── app 生命周期 ───────────────────────────────────────
 const gotLock = app.requestSingleInstanceLock();
@@ -687,13 +837,20 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    appUiRoot = resolveAppUiRoot();
+    const { server, origin } = await startStaticServer(appUiRoot);
+    staticServer = server;
+    appOrigin = origin;
     registerIpc();
     buildMenu();
     createWindow();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
+  }).catch((e) => {
+    dialog.showErrorBox('启动失败', e instanceof Error ? e.message : String(e));
+    app.quit();
   });
 
   app.on('window-all-closed', () => {
@@ -703,7 +860,11 @@ if (!gotLock) {
   app.on('before-quit', () => {
     killTracked();
     stopCaeDaemon();
+    closeStaticServer();
   });
 
-  process.on('exit', killTracked);
+  process.on('exit', () => {
+    killTracked();
+    closeStaticServer();
+  });
 }

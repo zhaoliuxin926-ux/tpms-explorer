@@ -140,6 +140,8 @@ let caliperTool: CaliperTool | null = null;
 let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
 let hdUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
 let isFirstBuild = true;
+/** 冷启动初始化完成标记：此前 scheduleRebuild 不标 projectDirty */
+let appBootComplete = false;
 
 // 材质缓存
 const materialCache = new Map<string, MeshPhysicalMaterial>();
@@ -428,6 +430,9 @@ window.addEventListener('load', () => {
   // 8) 启动按需渲染：任意相机变化（拖拽/缩放/自动旋转）触发重绘
   ctx.controls.addEventListener('change', requestRender);
   requestRender();
+
+  // 冷启动初始化构建不标脏；此后用户改动才出现标题栏 *
+  appBootComplete = true;
 });
 
 // ── 按需渲染（P2-3，对齐单文件版方案）──────────────────────
@@ -2585,8 +2590,8 @@ function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
 function scheduleRebuild(preview: boolean, skipHistory = false): void {
   // Any normal rebuild request supersedes a manually applied level-set result.
   levelsetOverrideStateKey = null;
-  // Desktop：设计参数变更即标记未保存（标题栏 *）
-  void setProjectDirty(true);
+  // Desktop：设计参数变更即标记未保存（标题栏 *）；冷启动首次构建不标脏
+  if (appBootComplete) void setProjectDirty(true);
   // B5：常规重建接管一次性 MT 预览时显式告知（不再静默冲掉）
   if (oneShotPreview) {
     flashToast(oneShotPreview === 'region' ? '已退出「双族分区 region」一次性预览：常规重建已接管视图' : '已退出「径向梯度 radial-grad」一次性预览：常规重建已接管视图');

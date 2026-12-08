@@ -114,7 +114,7 @@ tpms/.verify/m1_rework_verify.mjs
 
 tpms/.verify/m2_shots.mjs
 
-# M3 ×ÀÃæ¿Ç¹¹½¨²úÎïÓë¶ş½øÖÆ£¨¾ø²»Èë¿â£©
+# M3 æ¡Œé¢å£³æ„å»ºäº§ç‰©ä¸äºŒè¿›åˆ¶ï¼ˆç»ä¸å…¥åº“ï¼‰
 desktop/node_modules/
 desktop/dist/
 desktop/release/
@@ -123,5 +123,4 @@ desktop/*.exe
 desktop/*.dll
 desktop/.cache/
 tpms/.verify/m3_desktop_smoke.mjs
-tpms/.verify/m3_debug_k5.mjs
 tpms/.verify/m3_debug_k5.mjs

@@ -30,8 +30,7 @@
         "from": "../tpms",
         "to": "tpms",
         "filter": [
-          "agent/**/*",
-          ".verify/**/*"
+          "agent/**/*"
         ]
       },
       {
