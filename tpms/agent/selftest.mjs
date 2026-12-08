@@ -11,7 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
-import { readFileSync, rmSync, existsSync, unlinkSync, writeFileSync, statSync, mkdtempSync } from 'node:fs';
+import { readFileSync, rmSync, existsSync, unlinkSync, writeFileSync, statSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -166,7 +166,7 @@ rmSync(stlPath, { force: true });
   } catch (e) { bad('solve STL 复核异常', String(e)); }
   // 10b. splitp 收敛（R96 tol 0.05pp 紧档——缝 band 修复后割线复活；r3 的 0.5/1pp 放宽
   // 实测 1.38pp；R96 基准 0.30pp 有 margin；k 修复前 stall@0.18pp 判不可达的对照语义保留）
-  const r10b = run('solve', '--type', 'splitp', '--porosity', '0.55', '--resolution', '96', '--tolerance', '0.0005', '--max-rounds', '4', '--json');
+  const r10b = run('solve', '--type', 'splitp', '--porosity', '0.55', '--resolution', '96', '--tolerance', '0.0005', '--max-rounds', '4', '--out', join(tmpdir(), `tpms_selftest_solve_splitp_${process.pid}.stl`), '--json');
   let j10b = null;
   try { j10b = JSON.parse(r10b.stdout); } catch { /* 忽略 */ }
   r10b.status === 0 && j10b?.reachable === true && j10b.porosityDeviation <= 0.0005 && j10b.watertight === true
@@ -182,13 +182,13 @@ rmSync(stlPath, { force: true });
   // 11a.【k 修复后】iwp R96 0.05pp 收敛——r2~r4 的 3.7pp/0.78pp "跨平台差"实为缝 band
   // bug（band 误存二分指针→割线全线 iso_boundary），2026-10-03 v3 修复后恢复本值；
   // 修复前 stall best=23.1pp 的对照语义保留
-  const r11 = run('solve', '--type', 'iwp', '--porosity', '0.6', '--resolution', '96', '--tolerance', '0.0005', '--max-rounds', '5', '--json');
+  const r11 = run('solve', '--type', 'iwp', '--porosity', '0.6', '--resolution', '96', '--tolerance', '0.0005', '--max-rounds', '5', '--out', join(tmpdir(), `tpms_selftest_solve_iwp_${process.pid}.stl`), '--json');
   let j11 = null;
   try { j11 = JSON.parse(r11.stdout); } catch { /* 忽略 */ }
   r11.status === 0 && j11?.reachable === true && j11.porosityDeviation <= 0.0005 && j11.watertight === true
     ? ok(`B4.2 iwp R96 0.05pp 容差收敛（${j11.rounds} 轮，k 修复前 stall@23.1pp）`) : bad('B4.2 iwp 收敛', JSON.stringify({ s: r11.status, r: j11?.reachable, d: j11?.porosityDeviation }).slice(-100));
   // 11b. 不可达诊断路径保底：极端容差 + 单轮 → max_rounds 结构化诊断（确定性）
-  const r11b = run('solve', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--tolerance', '0.00005', '--max-rounds', '1', '--json');
+  const r11b = run('solve', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--tolerance', '0.00005', '--max-rounds', '1', '--out', join(tmpdir(), `tpms_selftest_solve_gyroid_${process.pid}.stl`), '--json');
   let j11b = null;
   try { j11b = JSON.parse(r11b.stdout); } catch { /* 忽略 */ }
   // 【2026-10-02 CI】band 自适应后该极端容差用例的割线步可先触 iso_boundary——
@@ -199,7 +199,7 @@ rmSync(stlPath, { force: true });
 // ── 12. verify 命令回归守卫（此前零覆盖）──
 {
   const dOk = join(tmpdir(), `tpms_selftest_vfy_ok_${process.pid}.json`);
-  writeFileSync(dOk, JSON.stringify({ type: 'diamond', porosity: 0.65, resolution: 96, material: 'tc4', tolerance: 0.01 }));
+  writeFileSync(dOk, JSON.stringify({ type: 'diamond', porosity: 0.65, resolution: 96, material: 'tc4', tolerance: 0.01, out: join(tmpdir(), `tpms_selftest_vfy_ok_${process.pid}.stl`) }));
   const rv = run('verify', '--design', dOk, '--json');
   let jv = null;
   try { jv = JSON.parse(rv.stdout); } catch { /* 忽略 */ }
@@ -275,8 +275,8 @@ rmSync(stlPath, { force: true });
 }
 // ── exact 求解确定性：同参数两次 mesh --json 的 isoUsed/轨迹必须逐位一致 ──
 {
-  const m1 = run('mesh', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--periods', '3', '--json');
-  const m2 = run('mesh', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--periods', '3', '--json');
+  const m1 = run('mesh', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--periods', '3', '--out', join(tmpdir(), `tpms_selftest_mesh_det_${process.pid}.stl`), '--json');
+  const m2 = run('mesh', '--type', 'gyroid', '--porosity', '0.65', '--resolution', '48', '--periods', '3', '--out', join(tmpdir(), `tpms_selftest_mesh_det_${process.pid}.stl`), '--json');
   let a = null, b = null;
   try { a = JSON.parse(m1.stdout); b = JSON.parse(m2.stdout); } catch { /* fallthrough */ }
   const isoA = a?.isoUsed ?? a?.porosityTrace?.at?.(-1)?.iso;
@@ -416,6 +416,15 @@ rmSync(stlPath, { force: true });
       : bad('旧会话拒绝', `exit=${rOld.status}`);
   } finally { rmSync(tmp2, { recursive: true, force: true }); }
 }
+
+// 测试产物收尾清理：本进程在 tmpdir 写入的 STL/JSON 一并删除（不触 CLI 用户缺省落盘行为）
+try {
+  for (const f of readdirSync(tmpdir())) {
+    if (f.startsWith('tpms_selftest_') && f.includes(String(process.pid))) {
+      try { unlinkSync(join(tmpdir(), f)); } catch { /* 忽略 */ }
+    }
+  }
+} catch { /* 忽略 */ }
 
 console.log(`\nSELFTEST ${pass} PASS / ${fail} FAIL`);
 // pass 下限守卫（2026-09-13 口径专项补——此前缺失，与 PROJECT_SUMMARY「每门带守卫」宣称对齐；2026-09-26 exact 确定性入账 49→50；

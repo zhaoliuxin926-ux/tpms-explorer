@@ -40,7 +40,10 @@ const ok = (name, cond, detail = '') => { cond ? pass++ : fail++; console.log(`$
 
 function drive(designObj, decisions, maxRounds = 6) {
   const designFile = join(work, `d${pass + fail + 1}.json`);
-  const original = JSON.stringify(designObj, null, 2);
+  // 测试产物定向 tmpdir work 目录（随 rmSync(work) 一并清理），避免 CLI 缺省名
+  // tpms-*-verified.stl 落到仓库根/CWD——不改 tpms.mjs 用户侧缺省行为
+  const designWithOut = { ...designObj, out: join(work, `d${pass + fail + 1}-verified.stl`) };
+  const original = JSON.stringify(designWithOut, null, 2);
   writeFileSync(designFile, original);
   const env = { ...process.env, TPMS_DRIVER_MOCK_DECISIONS: JSON.stringify(decisions) };
   const r = spawnSync(process.execPath, [DRIVER, '--design', designFile, '--provider', 'mock', '--max-rounds', String(maxRounds), '--json'], {
