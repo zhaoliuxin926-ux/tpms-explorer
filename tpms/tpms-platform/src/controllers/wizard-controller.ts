@@ -38,7 +38,7 @@ const SCENARIOS: WizardScenario[] = [
     desc: '目标弹性模量 E*、渗透率 κ、最小打印壁厚——骨修复支架三难权衡。',
     fields: [
       { key: 'e', label: '目标弹性模量 E*', unit: 'GPa', def: 3, min: 0.5, max: 20, step: 0.1 },
-      { key: 'k', label: '渗透率 κ（×10⁻⁹ m²）', unit: '×10⁻⁹ m²', def: 5, min: 0.1, max: 50, step: 0.1 },
+      { key: 'k', label: '渗透率 κ', unit: '×10⁻⁹ m²', def: 5, min: 0.1, max: 50, step: 0.1 },
       { key: 'wall', label: '最小打印壁厚', unit: 'mm', def: 0.4, min: 0.2, max: 2, step: 0.05 },
     ],
     toTargets: (v) => ({ ETarget: v.e, kappaTarget: v.k * 1e-9, porosityTarget: 0 }),
@@ -61,7 +61,7 @@ const SCENARIOS: WizardScenario[] = [
     title: '流体换热多孔芯',
     desc: '高比表面积 Sv + 低压降（高 κ）+ CFD Multi-Patch STL 导出。',
     fields: [
-      { key: 'k', label: '渗透率 κ（×10⁻⁹ m²）', unit: '×10⁻⁹ m²', def: 10, min: 0.5, max: 80, step: 0.5 },
+      { key: 'k', label: '渗透率 κ', unit: '×10⁻⁹ m²', def: 10, min: 0.5, max: 80, step: 0.5 },
       { key: 'sv', label: '目标比表面积 Sv', unit: '/mm', def: 4, min: 1, max: 12, step: 0.1 },
       { key: 'wall', label: '最小打印壁厚', unit: 'mm', def: 0.3, min: 0.15, max: 1.5, step: 0.05 },
     ],

@@ -1,0 +1,59 @@
+{
+  "name": "tpms-desktop",
+  "private": true,
+  "version": "1.3.0",
+  "description": "TPMS Explorer 桌面端（一源双端：Electron 壳 + 共享 Web 前端）",
+  "main": "main.mjs",
+  "type": "module",
+  "scripts": {
+    "desktop:dev": "electron .",
+    "desktop:build:dir": "electron-builder --dir",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "cn.tpms.explorer",
+    "productName": "TPMS Explorer",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../tpms",
+        "to": "tpms",
+        "filter": [
+          "agent/**/*",
+          ".verify/**/*"
+        ]
+      },
+      {
+        "from": "../docs/platform",
+        "to": "app-ui",
+        "filter": [
+          "**/*",
+          "!**/*.map"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "signAndEditExecutable": false
+    },
+    "asar": true,
+    "forceCodeSigning": false,
+    "npmRebuild": false
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  }
+}

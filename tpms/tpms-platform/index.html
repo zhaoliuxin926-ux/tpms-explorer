@@ -2000,6 +2000,18 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
+      <details class="sect" data-tier="advanced" id="sect-toolchain" style="display:none">
+        <summary class="sect-h">本机工具链（桌面版）</summary>
+        <div class="field">
+          <div class="opt-row" style="grid-template-columns:1fr 1fr">
+            <button class="opt" id="btn-probe-toolchain">重新探测工具链</button>
+            <button class="opt" id="btn-cae-daemon">启停 cae-daemon</button>
+          </div>
+          <div class="field-note" id="toolchain-status">未探测</div>
+          <div class="model-desc" id="toolchain-note">桌面版可探测本机 Python / Gmsh / ABAQUS / OpenFOAM / COMSOL，并托管 cae-daemon 生命周期。浏览器版无本地进程权限。</div>
+        </div>
+      </details>
+
       <details class="sect" data-tier="core">
         <summary class="sect-h">着色模式</summary>
         <div class="opt-row" id="coloring-row">

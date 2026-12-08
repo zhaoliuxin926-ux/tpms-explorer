@@ -23,6 +23,7 @@ import { solveIsoAnalytic } from '../core/porosity-solver';
 import { computePhysicsMetrics, BASE_MODULUS } from '../physics/gibson-ashby';
 import { cacheKey, geoCacheSet } from '../geometry/geo-cache';
 import { buildSurface } from '../geometry/surface-nets';
+import { isDesktop, exportHighResViaCli } from '../platform/runtime-adapter';
 
 /** 外部 STL 容器状态（main.ts 持有，只读访问） */
 export interface MeshContState {
@@ -578,27 +579,69 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         labelOf: (t) => LABEL[t] ?? t,
       });
       const canStep = s.cellSize > 1;
+      const actions: Array<{ label: string; run: () => void; disabled?: boolean }> = [{
+        label: canStep ? `降低单元密度至 ${s.cellSize - 1} 并重试` : '已至最低单元密度——请换族',
+        disabled: !canStep,
+        run: () => {
+          const el = document.getElementById('cell-size') as HTMLInputElement | null;
+          if (!el || !canStep) return;
+          el.value = String(s.cellSize - 1);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          // 竞态修复（2026-11-21）：曾 400ms 盲等后重导——降密度重建未完成时审计跑在
+          // 旧网格上 → 假拒产级联（B6 实测 5→4→3→2）；awaitNextRebuild 等重建完成再导
+          void (async () => {
+            await d.awaitNextRebuild(90_000);
+            await handleExport(fmt);
+          })();
+        },
+      }];
+      // Desktop 专属突破：浏览器 RES_CAP_HD=128 帽内不可产时，经 IPC 调仓库 CLI
+      // 在 96–128 档重建并写入工程目录 exports/（Web 行为保持不变，不破坏 fix_check B6）。
+      if (isDesktop()) {
+        actions.push({
+          label: '本机高清引擎导出（CLI R96–R128）',
+          run: () => {
+            void (async () => {
+              const statusEl = document.getElementById('toolchain-status');
+              const setStatus = (msg: string): void => {
+                if (statusEl) statusEl.textContent = msg;
+                // 持久结果槽（自动化与长任务回读；toast 1.5s 会清空）
+                (window as unknown as { __tpmsLastHires?: string }).__tpmsLastHires = msg;
+              };
+              setStatus('本机高清引擎：CLI 后台构建水密 STL 中…（R96）');
+              flashToast('本机高清引擎：CLI 后台构建水密 STL 中…（R96，可继续操作界面）');
+              const cliR = 96;
+              const r = await exportHighResViaCli({
+                type: s.type,
+                porosity: s.porosity,
+                periods: s.cellSize,
+                resolution: cliR,
+                mode: s.structureMode,
+                container: s.containerShape,
+                specimenSizeMm: s.specimenSizeMm ?? undefined,
+                suggestedName: `tpms-${s.type}-p${s.porosity}-k${s.cellSize}-R${cliR}.stl`,
+              });
+              if (r.ok) {
+                const msg = `本机高清引擎已导出：${r.file ?? ''}（${r.fileBytes ?? 0} 字节，水密=${r.watertight ? '是' : '否'}）`;
+                setStatus(msg);
+                flashToast(msg);
+                d.taskFlow.exportSig = geometryStateKey(s);
+                d.refreshTaskFlow();
+              } else {
+                const msg = '本机高清引擎失败：' + r.summary;
+                setStatus(msg);
+                flashToast(msg);
+              }
+            })();
+          },
+        });
+      }
       showBlockCard({
         title: '导出已拦截',
         reason: `网格未通过水密审计——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产`,
         metrics: [['开放边', String(a7.openEdges)], ['非流形边', String(a7.nonManifoldEdges)], ['退化面', String(a7.degenTris)]],
         recommendations: recs,
-        actions: [{
-          label: canStep ? `降低单元密度至 ${s.cellSize - 1} 并重试` : '已至最低单元密度——请换族',
-          disabled: !canStep,
-          run: () => {
-            const el = document.getElementById('cell-size') as HTMLInputElement | null;
-            if (!el || !canStep) return;
-            el.value = String(s.cellSize - 1);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            // 竞态修复（2026-11-21）：曾 400ms 盲等后重导——降密度重建未完成时审计跑在
-            // 旧网格上 → 假拒产级联（B6 实测 5→4→3→2）；awaitNextRebuild 等重建完成再导
-            void (async () => {
-              await d.awaitNextRebuild(90_000);
-              await handleExport(fmt);
-            })();
-          },
-        }],
+        actions,
       });
       return { ok: false, verifyFail: true, summary: msg };
     }

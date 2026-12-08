@@ -113,3 +113,15 @@ tpms/.verify/shots/
 tpms/.verify/m1_rework_verify.mjs
 
 tpms/.verify/m2_shots.mjs
+
+# M3 桌面壳构建产物与二进制（绝不入库）
+desktop/node_modules/
+desktop/dist/
+desktop/release/
+desktop/out/
+desktop/*.exe
+desktop/*.dll
+desktop/.cache/
+tpms/.verify/m3_desktop_smoke.mjs
+tpms/.verify/m3_debug_k5.mjs
+tpms/.verify/m3_debug_k5.mjs

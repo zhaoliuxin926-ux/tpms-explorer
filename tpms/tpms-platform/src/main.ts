@@ -58,11 +58,16 @@ import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } fro
 import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
 import { baseGeo, setBaseGeo, lastImpactStats, setLastImpactStats } from './core/app-context';
-import { registerExportController, runSweep, enterFigureMode, handleExport, resolveBuildTrio, voxelUnsupportedReasons, abortSweep } from './controllers/export-controller';
+import { registerExportController, runSweep, enterFigureMode, handleExport, resolveBuildTrio, voxelUnsupportedReasons, abortSweep, buildDesignFile } from './controllers/export-controller';
 import {
   bindAgentController, awaitNextRebuild, runPendingNLExport,
   isNlRebuildPending, setNlRebuildPending, nlAppend,
 } from './controllers/agent-controller';
+import {
+  isDesktop, saveProject, openProject, setProjectDirty,
+  onDesktopNavigate, onDesktopMenuSave, onDesktopProjectLoaded, markCleanAfterLoad,
+  probeLocalToolchain, getCaeDaemonBaseUrl, startCaeDaemon, stopCaeDaemon,
+} from './platform/runtime-adapter';
 import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
 import {
   updateFormulaDisplay,
@@ -2580,6 +2585,8 @@ function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
 function scheduleRebuild(preview: boolean, skipHistory = false): void {
   // Any normal rebuild request supersedes a manually applied level-set result.
   levelsetOverrideStateKey = null;
+  // Desktop：设计参数变更即标记未保存（标题栏 *）
+  void setProjectDirty(true);
   // B5：常规重建接管一次性 MT 预览时显式告知（不再静默冲掉）
   if (oneShotPreview) {
     flashToast(oneShotPreview === 'region' ? '已退出「双族分区 region」一次性预览：常规重建已接管视图' : '已退出「径向梯度 radial-grad」一次性预览：常规重建已接管视图');
@@ -3699,7 +3706,25 @@ function bindShareAndExport(): void { // 分享链接与 URL
     const btnImp = document.getElementById('btn-import');
     const fileImp = document.getElementById('import-design-file') as HTMLInputElement | null;
     if (btnImp && fileImp) {
-      btnImp.addEventListener('click', () => fileImp.click());
+      btnImp.addEventListener('click', () => {
+        if (isDesktop()) {
+          void openProject().then((r) => {
+            if (r.ok && r.text != null) {
+              try {
+                applyDesignFile(r.text);
+                markCleanAfterLoad(r.path ?? null);
+                void setProjectDirty(false);
+              } catch (e) {
+                flashToast('导入失败：' + (e instanceof Error ? e.message : String(e)));
+              }
+            } else if (!r.canceled) {
+              flashToast('打开失败：' + (r.error ?? '未知错误'));
+            }
+          });
+          return;
+        }
+        fileImp.click();
+      });
       fileImp.addEventListener('change', () => {
         const f = fileImp.files?.[0];
         if (!f) return;
@@ -3711,6 +3736,83 @@ function bindShareAndExport(): void { // 分享链接与 URL
         };
         rd.readAsText(f);
       });
+    }
+  }
+
+  // ── Desktop 工程闭环（M3）：保存/打开 .tpmsproj + 菜单 + 标题脏标记 ──
+  {
+    const saveNow = async (saveAs: boolean): Promise<void> => {
+      const s = getState();
+      const design = buildDesignFile(s);
+      const content = JSON.stringify(design, null, 2);
+      const suggested = `tpms-${s.type}-p${s.porosity}`;
+      const r = await saveProject(content, suggested, { saveAs });
+      if (r.ok && r.path) flashToast(`工程已保存：${r.path}`);
+      else if (!r.canceled) flashToast('保存失败：' + (r.error ?? '未知错误'));
+    };
+    onDesktopMenuSave((mode) => { void saveNow(mode === 'saveAs'); });
+    onDesktopProjectLoaded((payload) => {
+      try {
+        applyDesignFile(payload.text);
+        markCleanAfterLoad(payload.path);
+        void setProjectDirty(false);
+        flashToast(`已打开工程：${payload.path}`);
+      } catch (e) {
+        flashToast('打开工程失败：' + (e instanceof Error ? e.message : String(e)));
+      }
+    });
+    onDesktopNavigate((target) => {
+      if (target === 'harness') {
+        // 同应用内切驾驶舱（file 协议相对 harness.html）
+        const url = new URL('./harness.html', location.href).href;
+        location.href = url;
+      } else {
+        const url = new URL('./index.html', location.href).href;
+        if (location.href !== url) location.href = url;
+      }
+    });
+    // Desktop Ctrl+S = 原地保存工程（Web 保持截图语义，见 shortcuts.ts）
+    if (isDesktop()) {
+      window.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 's' || e.key === 'S')) {
+          e.preventDefault();
+          e.stopPropagation();
+          void saveNow(false);
+        }
+      }, true);
+      // 本机工具链面板（仅桌面显示）
+      const tcSect = document.getElementById('sect-toolchain');
+      if (tcSect) tcSect.style.display = '';
+      const tcStatus = document.getElementById('toolchain-status');
+      const refreshToolchain = async (): Promise<void> => {
+        if (!tcStatus) return;
+        tcStatus.textContent = '探测中…';
+        try {
+          const list = await probeLocalToolchain();
+          tcStatus.textContent = list.map((t) => `${t.available ? '✓' : '✗'} ${t.label}${t.version ? '：' + t.version : t.note ? '：' + t.note : ''}`).join('　');
+        } catch (e) {
+          tcStatus.textContent = '探测失败：' + (e instanceof Error ? e.message : String(e));
+        }
+      };
+      document.getElementById('btn-probe-toolchain')?.addEventListener('click', () => { void refreshToolchain(); });
+      document.getElementById('btn-cae-daemon')?.addEventListener('click', () => {
+        void (async () => {
+          const url = await getCaeDaemonBaseUrl();
+          if (url) {
+            await stopCaeDaemon();
+            flashToast('cae-daemon 已停止');
+          } else {
+            const r = await startCaeDaemon();
+            flashToast(r.ok ? `cae-daemon 已启动：${r.baseUrl}` : 'cae-daemon 启动失败：' + (r.error ?? ''));
+          }
+          const note = document.getElementById('toolchain-note');
+          if (note) {
+            const u = await getCaeDaemonBaseUrl();
+            note.textContent = u ? `cae-daemon 运行中：${u}` : 'cae-daemon 未运行';
+          }
+        })();
+      });
+      void refreshToolchain();
     }
   }
 
