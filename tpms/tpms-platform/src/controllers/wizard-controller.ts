@@ -263,19 +263,21 @@ function renderStep(ws: WizardState, body: HTMLElement, deps: WizardDeps): void 
                 ? `壁厚判定：实测 ${measuredWall} mm ≥ 要求 ${wall} mm（合格）`
                 : `壁厚判定：实测 ${measuredWall} mm < 要求 ${wall} mm（不合格）`)
               : `壁厚要求 ${wall} mm（制造检查输出未含 medial 壁厚字段，仅展示原始报告）`;
-            // 水密预检：导出门矩阵实测（Antigravity 返工 #3）
+            // 水密预检：导出门矩阵实测（Antigravity 返工 #3 + M2 ISO periods 精确换算）
             const sel = ws.selected >= 0 ? ws.candidates[ws.selected] : null;
             if (sel) {
+              const scen = SCENARIOS.find((s) => s.id === ws.scenId) ?? SCENARIOS[0];
+              const patch = candidateToPatch(scen, sel.point, ws.values);
+              const actualK = String(patch.cellSize ?? 3);
               const matrix = getExportGateMatrix();
-              const kKey = String(3); // 采用绑定 periods=3 与 Pareto 卡一致
               const fam = matrix.families[String(sel.point.type)];
-              const passes = fam?.passByK[kKey] === true || fam?.passAllK === true;
+              const passes = fam?.passByK[actualK] === true || fam?.passAllK === true;
               ws.watertightOk = passes;
               ws.watertightNote = passes
-                ? `水密预判：${sel.point.type} k=3 在导出门矩阵实测通过（${matrix.generatedAt}，RES_CAP_HD=${matrix.resCapHd}）`
-                : `水密预判：${sel.point.type} k=3 未通过导出门矩阵（${matrix.generatedAt} 实测）`;
+                ? `水密预判：${sel.point.type} k=${actualK} 在导出门矩阵实测通过（${matrix.generatedAt}，RES_CAP_HD=${matrix.resCapHd}）`
+                : `水密预判：${sel.point.type} k=${actualK} 未通过导出门矩阵（${matrix.generatedAt} 实测）`;
               if (!passes) {
-                ws.recLines = buildExportBlockRecommendations({ type: String(sel.point.type), cellSize: 3 });
+                ws.recLines = buildExportBlockRecommendations({ type: String(sel.point.type), cellSize: Number(actualK) });
               }
             } else {
               ws.watertightNote = '未选定候选，无法做矩阵水密预判';

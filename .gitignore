@@ -1,4 +1,4 @@
-﻿# 本地开发辅助文件（不上线）
+# 本地开发辅助文件（不上线）
 # 2026-10-26 多设备定案：根 agent_memory/（交接文档）与 plans/ 随仓库跟踪——
 # 任何设备 clone 即得完整开工指引；敏感串扫描已过（无凭证/无 key 模式）。
 # 2026-11-01 全仓整理：tpms/agent_memory/ 残留目录已收编删除（bugs §一→根 bugs.md，
@@ -108,6 +108,8 @@ tpms/tpms-platform/shots/
 tpms/tpms-platform/tpms-*-verified.stl
 working/
 
-# M1 ���ս�ͼ���������⣬�� Antigravity ��飩
+# M1 验收截图与临时脚本（不入库，待 Antigravity 验收）
 tpms/.verify/shots/
 tpms/.verify/m1_rework_verify.mjs
+
+tpms/.verify/m2_shots.mjs

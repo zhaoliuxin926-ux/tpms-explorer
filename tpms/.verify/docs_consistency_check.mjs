@@ -177,7 +177,9 @@ console.log('\n[C2] 调色预设结构');
     ? ok('顶栏 engine/teach 切换按钮在位') : bad('调色切换按钮缺失');
 
   // 导出中心 G-code 入口在位（引擎+门禁已就绪，UI 面）
-  const srcMain = read('tpms/tpms-platform/src/main.ts');
+  // M2 后 handleExport 主体在 export-controller.ts，断言扫 main+controller 合集
+  const srcMain = read('tpms/tpms-platform/src/main.ts')
+    + read('tpms/tpms-platform/src/controllers/export-controller.ts');
   html.includes('data-export="gcode"') && srcMain.includes("case 'gcode'") && srcMain.includes('compileGcode')
     ? ok('G-code 导出入口接线（menu + handleExport）')
     : bad('G-code 导出入口缺失', 'menu 或 main.ts case 未接');

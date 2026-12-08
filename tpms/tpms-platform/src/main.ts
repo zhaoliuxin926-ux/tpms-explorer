@@ -11,8 +11,6 @@ import { VALID } from './url-params';
 import { initStateFromURL, parseURLParams } from './url-params';
 import { WorkerBridge, WorkerRequestSupersededError } from './worker/worker-bridge';
 import {
-  runCompressionDigitalTwinAsync,
-  cancelCompressionDigitalTwin,
   runLevelSetAsync,
   cancelLevelSet,
   HeavySimCancelledError,
@@ -20,44 +18,30 @@ import {
 } from './worker/heavy-sim-bridge';
 import TpmsWorker from './worker/tpms-worker.ts?worker';
 import type { WorkerResponse, AppState, BuildParams, MaterialPreset } from './types';
-import type { ColoringMode, SliceAxis } from './types';
+import type { SliceAxis } from './types';
 import { computePhysicsMetrics, estimateAnisotropicStiffness, BASE_MODULUS, BASE_YIELD_STRENGTH, plateauStress } from './physics/gibson-ashby';
 import { analyzeTortuosity3D } from './physics/tortuosity';
-import { makeZGrad } from './core/iso-grad';
 import { radialGradTransform, schwarzPPhase, radialGradThresholdAt } from './core/radial-grad';
 import { regionWeight } from './core/region-grad';
 import { marchingTetrahedra } from './geometry/marching-tetrahedra';
 import { buildSurface } from './geometry/surface-nets';
 import { computeVertexColors, sampleCoolWarmInto } from './geometry/vertex-coloring';
 import { evaluateFieldGPU, probeGpuAvailability, type GpuFieldConfig } from './geometry/webgpu-evaluator';
-import { analyzeSection, analyzeIslands3D, isSolidAt, analyticFieldValue, type SectionAnalysisParams } from './physics/percolation-analysis';
+import { analyzeSection, analyzeIslands3D, isSolidAt, type SectionAnalysisParams } from './physics/percolation-analysis';
 import { mapGeometry } from './core/manifold-mapping';
 import type { PhysicsMetrics } from './types';
-import { getCompiledCustomFormula, getTpmsFunction, TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
+import { getTpmsFunction, TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
 import { solveIsoAnalytic } from './core/porosity-solver';
 import { analyzeHierarchical } from './core/hierarchical-functions';
 import { computeCrush, computeModal } from './physics/impact-energy';
 import { downloadBlob, downloadText } from './export/download';
-import { baseIso, buildVtiField } from './export/vti-field';
-import { hashArray } from './utils/hash-array';
+import { baseIso } from './export/vti-field';
 import { geoCache, geoCacheSet, geoCacheTouch, cacheKey } from './geometry/geo-cache';
 import { initTheme } from './ui/theme';
 import { flashToast } from './ui/toast';
-import { showBlockCard } from './ui/blockCard';
 import { bindKeyboardShortcuts, toggleShortcutHelp } from './ui/shortcuts';
 import { initGestures } from './ui/gestures';
-import { DISPLAY_SCALE, RES_CAP_HD, effectiveMmFactor, hdResolution, l2Resolution } from './core/units';
-import { auditMeshIndices } from './core/mesh-audit';
-import { EXPORT_ESCALATE_PER_PERIOD, buildExportBlockRecommendations } from './core/export-gate-recs';
-import { parseNL, type NLIntent } from './core/nl-agent';
-// 方向 A（2026-11-11）：NL 助手 LLM 合流——契约单源桥 + 浏览器 provider + Agent 循环
-import { runAgent, type ToolImpl, type ToolExecResult } from './core/agent-run';
-import { agentListExec, agentEstimateExec, agentParetoExec, resolveScenarioPreset } from './core/agent-tools-shared';
-import { serveBridge, type BridgeResult } from './core/iframe-bridge';
-import {
-  createBrowserProvider, loadAgentCfg, saveAgentCfg, getByoKey, setByoKey,
-  BrowserLlmError, DEFAULT_ENDPOINTS, DEFAULT_MODELS, type AgentCfg,
-} from './core/llm-provider-browser';
+import { DISPLAY_SCALE, hdResolution, l2Resolution } from './core/units';
 import type { YieldCriterionKind } from './physics/yield-surface';
 import type { YieldViewer } from './viewers/yield-viewer';
 import type { PhononicResult } from './physics/phononic-bandgap';
@@ -69,7 +53,17 @@ import { DEFAULT_STATE } from './types';
 import { BoundingBoxAnnotation } from './measure/bounding-box-annotation';
 import { CaliperTool } from './measure/caliper';
 import { exportSliceSVG } from './measure/svg-slice-exporter';
-import { bindWizard, bindTierChrome } from './ui/wizard-controller';
+import { bindWizard, bindTierChrome } from './controllers/wizard-controller';
+import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } from './controllers/sidebar-controller';
+import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand } from './core/calibrated-benchmarks';
+import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
+import { baseGeo, setBaseGeo, lastImpactStats, setLastImpactStats } from './core/app-context';
+import { registerExportController, runSweep, enterFigureMode, handleExport, resolveBuildTrio, voxelUnsupportedReasons, abortSweep } from './controllers/export-controller';
+import {
+  bindAgentController, awaitNextRebuild, runPendingNLExport,
+  isNlRebuildPending, setNlRebuildPending, nlAppend,
+} from './controllers/agent-controller';
+import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
 import {
   updateFormulaDisplay,
   updateTips,
@@ -119,7 +113,6 @@ const loadGcode = lazy(() => import('./export/gcode-slicer'), 'G-code');
 // ── 全局变量 ─────────────────────────────────────────────
 let ctx: ThreeContext;
 let bridge: WorkerBridge;
-let baseGeo: THREE.BufferGeometry | null = null;
 let meshFill: THREE.Mesh | null = null;
 let meshStrut: THREE.LineSegments | null = null;
 let lastPorosityEstimate = 0;
@@ -229,18 +222,6 @@ function setGpuStatusText(text: string): void {
  * 不进 cacheKey，曾被缓存静默吞掉（拖倒角滑块/换 STL 后命中旧几何直接 return）。
  * 所有几何缓存/请求键统一拼入此指纹。
  */
-function meshContTag(): string {
-  return meshCont ? `|MC${meshCont.tris}:${meshCont.name}:${meshCont.scale}:${meshCont.blend}` : '';
-}
-
-function buildRequestKey(s: Readonly<AppState>, resolution: number): string {
-  return `${cacheKey(s, resolution)}${meshContTag()}|C${effectiveColoring(s)}`;
-}
-
-/** 几何本身的状态指纹：材质/着色等渲染偏好不应使派生网格失效。 */
-function geometryStateKey(s: Readonly<AppState>): string {
-  return cacheKey(s, 0) + meshContTag();
-}
 
 /**
  * 设计文件 state 快照校验（批十一 P1，防盲信原始 JSON）：递归形状对拍 DEFAULT_STATE
@@ -306,16 +287,6 @@ function sanitizeDesignState(raw: unknown): AppStatePatch {
   const nzPatch = patch.neural as Record<string, unknown> | undefined;
   if (nzPatch && Array.isArray(nzPatch.z)) nzPatch.z = (nzPatch.z as number[]).map((v) => Math.min(3, Math.max(-3, v)));
   return patch as AppStatePatch;
-}
-
-/** 生效 wc→mm 因子（批六）：显式总宽优先，null=自动（1 period=1mm）。 */
-function effMm(s: Readonly<AppState>): number {
-  return effectiveMmFactor(s.cellSize, s.specimenSizeMm);
-}
-
-/** 显式总宽 mm（INP/尺寸契约等以"总宽"为入参的消费点）；null=自动（=周期数 mm）。 */
-function effWidthMm(s: Readonly<AppState>): number {
-  return s.specimenSizeMm ?? s.cellSize;
 }
 
 const SWEEP_BUILD_TIMEOUT_MS = 60_000;
@@ -496,239 +467,6 @@ function updateImpactStats(): void {
   }
 }
 
-// ── WebGPU 弹塑性压溃仿真（v6.0 阶段 I）──────────────────────
-// 体素化当前 TPMS（与 surface-nets 同约定：场排序二分到目标固相率），
-// 位移加载压至 4%，von Mises 逐帧映射顶点色（Cool-Warm 同源 LUT）。
-let plasRunning = false;
-
-function voxelizeCurrentTPMS(
-  R: number,
-  prune: (s: Uint8Array, r: number) => { islands: number; dangling: number },
-  overridePeriods?: number,
-): { solid: Uint8Array; pruned: number; prunedDetail: string } {
-  const st = getState();
-  const fn = getTpmsFunction(st.type, st.customFormula);
-  const kk = overridePeriods ?? st.cellSize;
-  const V = new Float64Array(R * R * R);
-  for (let iz = 0; iz < R; iz++) {
-    const wz = kk * (-Math.PI + (2 * Math.PI * (iz + 0.5)) / R);
-    for (let iy = 0; iy < R; iy++) {
-      const wy = kk * (-Math.PI + (2 * Math.PI * (iy + 0.5)) / R);
-      for (let ix = 0; ix < R; ix++) {
-        const wx = kk * (-Math.PI + (2 * Math.PI * (ix + 0.5)) / R);
-        // 解析族优先用与 isSolidAt 同源的解析场（单一语义源）：查表版插值噪声会翻转
-        // 边界格、劣化细长骨架的顶底承载路径（2026-09-20 探针实证：同参数解析掩码
-        // 收敛至 ε=2%、查表掩码步 2 即败）；非解析族回退查表
-        const av = analyticFieldValue(st.type, wx, wy, wz, st.weights);
-        V[ix + iy * R + iz * R * R] = av !== null ? av : fn(wx, wy, wz, st.weights);
-      }
-    }
-  }
-  const sorted = Float64Array.from(V).sort();
-  const targetSolid = Math.max(0.02, Math.min(0.98, 1 - st.porosity / 100));
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.round(targetSolid * sorted.length)));
-  const iso = sorted[idx];
-  // 容器裁剪（与 surface-nets boundAt 同域：cylinder px²+py²<1 且 |pz|<1）
-  // 端板融合（mm→wc 域换算，镜像 surface-nets 端板语义）——曾缺失导致圆柱/端板模型被按立方无端板模拟
-  const epWc = overridePeriods == null && st.endplateMm > 0 ? st.endplateMm / effMm(st) : 0;
-  const solid = new Uint8Array(R * R * R);
-  for (let iz = 0; iz < R; iz++) {
-    const pz = -1 + (2 * (iz + 0.5)) / R;
-    for (let iy = 0; iy < R; iy++) {
-      const py = -1 + (2 * (iy + 0.5)) / R;
-      for (let ix = 0; ix < R; ix++) {
-        const px = -1 + (2 * (ix + 0.5)) / R;
-        const i = ix + iy * R + iz * R * R;
-        const inside = st.containerShape === 'cylinder'
-          ? (px * px + py * py < 1 && Math.abs(pz) < 1)
-          : (Math.abs(px) < 1 && Math.abs(py) < 1 && Math.abs(pz) < 1);
-        const ep = epWc > 0 && (pz >= 1 - epWc || pz <= -1 + epWc);
-        solid[i] = inside && (V[i] < iso || ep) ? 1 : 0;
-      }
-    }
-  }
-  // 承载主干滤波（Q2 修复①生产化 2026-11-04，参考实现=probe_dt_q2_diag.mjs --prune v2）：
-  // 6-连通 z 贯通主分量 + 递归死端（悬臂链）剥离——替代旧「触任意边界」剪除。
-  // 机构学依据（Gemini 五轮核准）：棱邻接体素对=圆柱铰 N_mech=1，不贯通/悬臂体素
-  // 是 consistent 切线失 SPD 与 PCG 零空间死循环的机构零空间源；单轴压缩下本就
-  // 无承载路径，剔除物理正当，剔除量在结果文案如实分项披露。
-  // 旧口径下 R=6 粗网格 × 高孔隙支化几何天然产生悬浮碎片致 K 奇异（2026-09-20
-  // 走查实证默认档 k=2/k=3 均 100% 失败）——门 27/28 喂合成连通掩码测不到该路径
-  const { islands, dangling } = prune(solid, R);
-  return { solid, pruned: islands + dangling, prunedDetail: `孤岛 ${islands} + 悬臂 ${dangling}` };
-}
-
-function drawPlasticityCurve(res: { curve: { strain: number; reaction: number }[] }): void {
-  const cv = document.getElementById('plas-curve') as HTMLCanvasElement | null;
-  if (!cv) return;
-  cv.style.display = 'block';
-  const ctx = cv.getContext('2d');
-  if (!ctx) return;
-  const W = cv.width, H = cv.height;
-  ctx.clearRect(0, 0, W, H);
-  ctx.strokeStyle = 'rgba(148,163,184,0.4)';
-  ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
-  const fMax = Math.max(...res.curve.map((c) => c.reaction)) || 1;
-  ctx.strokeStyle = '#e11d48';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  res.curve.forEach((c, i) => {
-    const px = 14 + ((W - 28) * c.strain) / (res.curve[res.curve.length - 1].strain || 1);
-    const py = H - 12 - ((H - 26) * c.reaction) / fMax;
-    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-  });
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(100,116,139,0.9)';
-  ctx.font = '10px sans-serif';
-  ctx.fillText('工程应变 ε →', W - 76, H - 3);
-  ctx.save();
-  ctx.translate(9, 58);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillText('反力 F（压缩）', 0, 0);
-  ctx.restore();
-}
-
-function setSimProgress(
-  prefix: 'plas' | 'ls',
-  visible: boolean,
-  fraction = 0,
-  text = '',
-): void {
-  const wrap = document.getElementById(`${prefix}-progress-wrap`);
-  const bar = document.getElementById(`${prefix}-progress-bar`);
-  const lbl = document.getElementById(`${prefix}-progress-text`);
-  if (wrap) wrap.classList.toggle('show', visible);
-  if (bar) bar.style.width = `${Math.max(0, Math.min(100, Math.round(fraction * 100)))}%`;
-  if (lbl && text) lbl.textContent = text;
-}
-
-let plasAbort: AbortController | null = null;
-let plasTimer: ReturnType<typeof setTimeout> | null = null;
-
-function runPlasticityDemo(): boolean {
-  if (plasRunning) return false;
-  const btn = document.getElementById('btn-plasticity') as HTMLButtonElement | null;
-  const out = document.getElementById('plas-result');
-  const st0 = getState();
-  if (st0.structureMode !== 'solid_network') {
-    // 诚实守卫：壳类模式的固相定义是 |V−bias|<t/2（双壁），体素化口径仅支持 solid_network——
-    // 曾静默按错误几何求解（2026-08-29 对抗审查定案）
-    flashToast('弹塑性压溃目前仅支持实体网络模式（当前为 ' + st0.structureMode + '），已跳过');
-    return false;
-  }
-  plasRunning = true;
-  const ac = new AbortController();
-  plasAbort = ac;
-  if (btn) btn.disabled = true;
-  if (out) { out.style.display = 'block'; out.textContent = '体素化 + 后台 Worker 组装中…（R=8 · 8 载荷步 · 视口可交互）'; }
-  setSimProgress('plas', true, 0.05, '体素化与网格准备中…');
-  flashToast('弹塑性压溃：后台 Worker 求解中（R=8·8 步），视口保持可交互');
-  // 让 toast 与进度条先绘制
-  plasTimer = setTimeout(async () => {
-    plasTimer = null;
-    try {
-      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
-      const { pruneUnloadedVoxels } = await loadDigitalTwin();
-      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
-      const { mapElementFieldToVertexColors } = await loadPlasticityColor();
-      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
-      const st0 = getState();
-      // R=6（216 体素）实测：75% 孔隙率剪除孤岛后骨架不跨上下承载面，首步即发散
-      // （坍塌 @ε=null、PEEQ 0、DT/GA 全空读数）——R=8（512 体素）为默认档可解分辨率
-      const R = 8;
-      const { solid, pruned, prunedDetail } = voxelizeCurrentTPMS(R, pruneUnloadedVoxels);
-      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
-      const mat = st0.material === 'auto' ? 'tc4' : st0.material;
-      // 单位坑：BASE_YIELD_STRENGTH 为 MPa、BASE_MODULUS 为 GPa——σy/E 须 ×1e-3 换算
-      const syRel = (BASE_YIELD_STRENGTH[mat] ?? 880) / ((BASE_MODULUS[mat] ?? 110) * 1000);
-      const t0 = performance.now();
-      const res = await runCompressionDigitalTwinAsync(
-        {
-          R, solid, porosity: st0.porosity / 100, sigmaYRatio: syRel, failureStrain: 0.02,
-          hardening: 0.05, steps: 8, maxStrain: 0.04, tol: 1e-5, type: st0.type,
-        },
-        {
-          signal: ac.signal,
-          onProgress: (p) => {
-            if (ac.signal.aborted) return;
-            const pct = Math.round(p.fraction * 100);
-            setSimProgress('plas', true, Math.max(0.06, p.fraction), `${p.message}（${pct}%）`);
-            if (out) out.textContent = `${p.message}（${pct}%）`;
-          },
-        },
-      );
-      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
-      const dt = ((performance.now() - t0) / 1000).toFixed(1);
-      const last = { maxPEEQ: res.peeq.length ? res.peeq.reduce((a, b) => Math.max(a, b), 0) : 0 };
-      // ── 视口动画：von Mises → Cool-Warm 顶点色 ──
-      const geo = baseGeo;
-      const pos = geo?.getAttribute('position')?.array as Float32Array | undefined;
-      const colorAttr = geo?.getAttribute('color') as THREE.BufferAttribute | undefined;
-      const origColors = colorAttr ? (colorAttr.array as Float32Array).slice() : null;
-      if (geo && pos) {
-        let vmMaxAll = 0;
-        for (let i = 0; i < res.vonMises.length; i++) vmMaxAll = Math.max(vmMaxAll, res.vonMises[i]);
-        // 无 color 属性时补一个（着色管线会在下次重建时自然接管）
-        if (!geo.getAttribute('color')) {
-          geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.length), 3));
-        }
-        const colors = mapElementFieldToVertexColors(pos, R, res.vonMises, 0, vmMaxAll || 1, sampleCoolWarmInto);
-        (geo.getAttribute('color').array as Float32Array).set(colors);
-        geo.getAttribute('color').needsUpdate = true;
-        requestRender();
-        // 4s 后恢复原着色（期间任意参数变更触发的重建会自然覆盖）
-        setTimeout(() => {
-          if (origColors && colorAttr && geo.getAttribute('color')) {
-            (colorAttr.array as Float32Array).set(origColors);
-            colorAttr.needsUpdate = true;
-            requestRender();
-          }
-        }, 4000);
-      }
-      drawPlasticityCurve(res);
-      if (out) {
-        out.textContent = `数字孪生压溃 R=${R} · ${res.allConverged ? '全步收敛 ✓' : `⚠ ${res.collapsed ? `坍塌 @ε=${res.collapseStrain != null ? res.collapseStrain.toFixed(3) : '首步'}` : '未收敛步'}`} · ${dt}s · `
-          + `σ_pl/E=${Number.isFinite(res.plateauStress) ? res.plateauStress.toExponential(2) : '—'} · 解析参照比 ${res.gaPrediction.toFixed(3)}（DT/参照=${Number.isFinite(res.calibrationRatio) ? res.calibrationRatio.toFixed(2) : '—'}）`
-          + ` · 断裂死亡 ${res.totalDead} 单元 · PEEQ ${last.maxPEEQ.toExponential(2)}（材料 ${mat}：σy/E=${syRel.toFixed(4)}）`
-          + (pruned > 0 ? ` · 已剔除 ${pruned} 个不承载体素（${prunedDetail}，粗网格碎片）` : '');
-        if (!res.allConverged) out.textContent += '——高孔隙粗掩码鲁棒性有限（实测可解域：cellSize=1，坍塌检测属正常物理输出，后台 Worker 异步求解）';
-      }
-    } catch (err) {
-      if (isHeavySimCancelledError(err) || ac.signal.aborted) {
-        if (out) out.textContent = '弹塑性压溃仿真已取消';
-        flashToast('已取消弹塑性压溃仿真');
-      } else {
-        if (out) out.textContent = `求解失败：${err instanceof Error ? err.message : String(err)}`;
-        flashToast(`弹塑性压溃失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    } finally {
-      if (plasAbort === ac) plasAbort = null;
-      plasRunning = false;
-      if (btn) btn.disabled = false;
-      setSimProgress('plas', false);
-    }
-  }, 40);
-  return true;
-}
-
-document.getElementById('btn-plasticity')?.addEventListener('click', runPlasticityDemo);
-document.getElementById('btn-plas-cancel')?.addEventListener('click', () => {
-  plasAbort?.abort('用户已取消弹塑性压溃仿真');
-  cancelCompressionDigitalTwin('用户已取消弹塑性压溃仿真');
-  if (plasTimer !== null) {
-    clearTimeout(plasTimer);
-    plasTimer = null;
-    plasAbort = null;
-    plasRunning = false;
-    const btn = document.getElementById('btn-plasticity') as HTMLButtonElement | null;
-    const out = document.getElementById('plas-result');
-    if (btn) btn.disabled = false;
-    setSimProgress('plas', false);
-    if (out) { out.style.display = 'block'; out.textContent = '弹塑性压溃仿真已取消'; }
-    flashToast('已取消弹塑性压溃仿真');
-  }
-});
-
 // ── v9.0 试验曲线反演（experimental-fit UI 接线）──
 function drawExpFitCanvas(cv: HTMLCanvasElement, xs: Float64Array, ys: Float64Array, plateau: number, ed: number | null, rp: number, emod: number): void {
   cv.style.display = 'block';
@@ -775,100 +513,8 @@ function drawExpFitCanvas(cv: HTMLCanvasElement, xs: Float64Array, ys: Float64Ar
 // ②Pareto 是全域扫描、⑤试验反演的输入是外部试验数据，均不随当前设计参数失效，不挂指纹。
 const taskFlow = { mfgSig: null as string | null, exportSig: null as string | null, paretoDone: false, expfitDone: false };
 
-function refreshTaskFlow(): void {
-  const sig = geometryStateKey(getState());
-  const badge = (name: string, state: 'done' | 'stale' | 'none', title = ''): void => {
-    const el = document.querySelector<HTMLElement>(`[data-badge="${name}"]`);
-    if (!el) return;
-    el.className = 'tf-badge' + (state === 'none' ? '' : ' ' + state);
-    el.textContent = state === 'done' ? '✓' : state === 'stale' ? '!' : '';
-    el.title = title;
-  };
-  badge('design', 'done');
-  badge('candidate', taskFlow.paretoDone ? 'done' : 'none');
-  badge('mfg', taskFlow.mfgSig == null ? 'none' : taskFlow.mfgSig === sig ? 'done' : 'stale',
-    taskFlow.mfgSig != null && taskFlow.mfgSig !== sig ? '设计已变更，制造检查结果过期——请重跑第③步' : '');
-  badge('export', taskFlow.exportSig == null ? 'none' : taskFlow.exportSig === sig ? 'done' : 'stale',
-    taskFlow.exportSig != null && taskFlow.exportSig !== sig ? '设计已变更，已导出文件不再对应当前设计' : '');
-  badge('analyze', taskFlow.expfitDone ? 'done' : 'none');
-}
+bindSidebarController({ geometryStateKey, taskFlow });
 
-function refreshGroupMoreButtons(): void {
-  const rail = document.querySelector<HTMLElement>('.panel.controls');
-  if (!rail) return;
-  const compact = rail.classList.contains('mode-compact');
-  rail.querySelectorAll<HTMLButtonElement>('.group-more-btn[data-reveal-group]').forEach((btn) => {
-    const grpId = btn.dataset.revealGroup;
-    const grp = grpId ? document.getElementById(grpId) : null;
-    if (!grp) return;
-    const hiddenCount = compact
-      ? [...grp.querySelectorAll<HTMLElement>('.sect:not([data-tier="core"])')].filter(
-          (s) => !s.classList.contains('sect-revealed'),
-        ).length
-      : 0;
-    btn.classList.toggle('has-hidden', hiddenCount > 0);
-    if (hiddenCount > 0) {
-      const label = grpId === 'grp-optimize'
-        ? `显示主动优化面板 (+${hiddenCount})`
-        : grpId === 'grp-view'
-          ? `显示本组高阶工具面板 (+${hiddenCount})`
-          : grpId === 'grp-sim'
-            ? `显示本组高阶仿真面板 (+${hiddenCount})`
-            : `显示本组高阶研究面板 (+${hiddenCount})`;
-      btn.textContent = label;
-    }
-  });
-}
-
-function revealTargetForNavigation(target: HTMLElement | null): void {
-  if (!target) return;
-  const rail = document.querySelector<HTMLElement>('.panel.controls');
-  if (!rail || !rail.classList.contains('mode-compact')) return;
-  if (target.classList.contains('sect')) {
-    if (target.dataset.tier !== 'core') target.classList.add('sect-revealed');
-  } else if (target.classList.contains('sgroup')) {
-    const hasVisible = [...target.querySelectorAll<HTMLElement>('.sect')].some(
-      (s) => s.dataset.tier === 'core' || s.classList.contains('sect-revealed'),
-    );
-    if (!hasVisible) {
-      target.querySelectorAll<HTMLElement>('.sect').forEach((s) => s.classList.add('sect-revealed'));
-    }
-  }
-  refreshGroupMoreButtons();
-}
-
-function bindTaskFlowCard(): void {
-  const card = document.getElementById('taskflow');
-  if (!card) return;
-  const rail = document.querySelector<HTMLElement>('.panel.controls');
-  const jumpTo = (id: string): void => {
-    const sect = document.getElementById(id);
-    if (!sect || !rail) return;
-    revealTargetForNavigation(sect);
-    if (sect instanceof HTMLDetailsElement) sect.open = true;
-    rail.scrollTo({ top: sect.offsetTop - 6, behavior: 'smooth' });
-  };
-  card.querySelectorAll<HTMLButtonElement>('.tf-step').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      const step = btn.dataset.step;
-      if (step === 'design') {
-        const g = document.getElementById('grp-geometry');
-        revealTargetForNavigation(g);
-        if (g && rail) rail.scrollTo({ top: g.offsetTop - 6, behavior: 'smooth' });
-      } else if (step === 'candidate') jumpTo('sect-pareto');
-      else if (step === 'mfg') jumpTo('sect-mfg');
-      else if (step === 'analyze') jumpTo('sect-expfit');
-      else if (step === 'export') {
-        document.getElementById('btn-export')?.click();
-        // tf-step 点击若继续冒泡到 document，会被导出菜单的外点关闭逻辑当成
-        // "菜单外点击"而立即收起（btn-export 的 stopPropagation 只保护它自己的合成事件）
-        e.stopPropagation();
-      }
-    });
-  });
-  refreshTaskFlow();
-}
-bindTaskFlowCard();
 bindWizard({
   applyCandidate: (patch) => {
     setState(patch);
@@ -891,122 +537,114 @@ bindWizard({
   flashToast,
 });
 bindTierChrome();
+registerSimController({
+  requestRender,
+  loadPlasticityColor,
+  loadDigitalTwin,
+});
+bindPlasticityButtons();
+registerExportController({
+  requestRender,
+  scheduleRebuild,
+  syncUI,
+  refreshTaskFlow,
+  loadExport,
+  loadGcode,
+  rebuild,
+  applyGeometry,
+  onWorkerError,
+  meshContParams,
+  meshSdfEnsure,
+  schedulePercolation,
+  scheduleMicroPhysics,
+  awaitNextRebuild,
+  get ctx() { return ctx; },
+  get bridge() { return bridge; },
+  get meshCont() { return meshCont; },
+  taskFlow,
+  get rebuildTimer() { return rebuildTimer; },
+  set rebuildTimer(v) { rebuildTimer = v; },
+  get hdUpgradeTimer() { return hdUpgradeTimer; },
+  set hdUpgradeTimer(v) { hdUpgradeTimer = v; },
+  get activeBuild() { return activeBuild; },
+  set activeBuild(v) { activeBuild = v; },
+  get buildGeneration() { return buildGeneration; },
+  set buildGeneration(v) { buildGeneration = v; },
+  get gpuSeq() { return gpuSeq; },
+  set gpuSeq(v) { gpuSeq = v; },
+  get lastBuildResolution() { return lastBuildResolution; },
+  set lastBuildResolution(v) { lastBuildResolution = v; },
+  get lastPorosityEstimate() { return lastPorosityEstimate; },
+  set lastPorosityEstimate(v) { lastPorosityEstimate = v; },
+  get lastMeshSolidFraction() { return lastMeshSolidFraction; },
+  set lastMeshSolidFraction(v) { lastMeshSolidFraction = v; },
+  get lastExactIso() { return lastExactIso; },
+  set lastExactIso(v) { lastExactIso = v; },
+  get lastBuildUsedExact() { return lastBuildUsedExact; },
+  get lastAppliedGeometryKey() { return lastAppliedGeometryKey; },
+  set lastAppliedGeometryKey(v) { lastAppliedGeometryKey = v; },
+  get lastPhysicsMetrics() { return lastPhysicsMetrics; },
+  set lastPhysicsMetrics(v) { lastPhysicsMetrics = v; },
+  get lastIsoUsed() { return lastIsoUsed; },
+  set lastIsoUsed(v) { lastIsoUsed = v; },
+  get levelsetOverrideStateKey() { return levelsetOverrideStateKey; },
+  set levelsetOverrideStateKey(v) { levelsetOverrideStateKey = v; },
+  get nmWarned() { return nmWarned; },
+  set nmWarned(v) { nmWarned = v; },
+});
+setMeshContGetter(() => meshCont);
+setFieldAvailableFn(fieldAvailable);
+bindAgentController({
+  syncUI,
+  scheduleRebuild,
+  rebuild,
+  applyGeometry,
+  requestRender,
+  get ctx() { return ctx; },
+  get meshCont() { return meshCont; },
+  meshContParams,
+  loadExport,
+  loadLevelSet,
+  loadHomogenization,
+  loadDigitalTwin,
+  loadLpbf,
+  loadYieldSurface,
+  loadPhononic,
+  loadTissue,
+  loadPlasticityColor,
+  sanitizeDesignState,
+  get lastBuildResolution() { return lastBuildResolution; },
+  set lastBuildResolution(v) { lastBuildResolution = v; },
+  get lastPorosityEstimate() { return lastPorosityEstimate; },
+  set lastPorosityEstimate(v) { lastPorosityEstimate = v; },
+  get lastMeshSolidFraction() { return lastMeshSolidFraction; },
+  set lastMeshSolidFraction(v) { lastMeshSolidFraction = v; },
+  get lastIsoUsed() { return lastIsoUsed; },
+  set lastIsoUsed(v) { lastIsoUsed = v; },
+  get lastPhysicsMetrics() { return lastPhysicsMetrics; },
+  set lastPhysicsMetrics(v) { lastPhysicsMetrics = v; },
+  get lastAppliedGeometryKey() { return lastAppliedGeometryKey; },
+  set lastAppliedGeometryKey(v) { lastAppliedGeometryKey = v; },
+  get lastMicroTort() { return lastMicroTort; },
+  set lastMicroTort(v) { lastMicroTort = v; },
+  get lastMicroStiff() { return lastMicroStiff; },
+  set lastMicroStiff(v) { lastMicroStiff = v; },
+  get lastImpactStats() { return lastImpactStats; },
+  set lastImpactStats(v) { setLastImpactStats(v); },
+  get meshFill() { return meshFill; },
+  set meshFill(v) { meshFill = v; },
+  get rebuildTimer() { return rebuildTimer; },
+  set rebuildTimer(v) { rebuildTimer = v; },
+  get hdUpgradeTimer() { return hdUpgradeTimer; },
+  set hdUpgradeTimer(v) { hdUpgradeTimer = v; },
+  get microTimer() { return microTimer; },
+  set microTimer(v) { microTimer = v; },
+  get levelsetOverrideStateKey() { return levelsetOverrideStateKey; },
+  set levelsetOverrideStateKey(v) { levelsetOverrideStateKey = v; },
+  get bridge() { return bridge; },
+  scheduleHdUpgrade,
+});
 
-// ── 侧栏精简/完整模式切换 + 快速检索过滤 ──
-function bindSidebarSearchAndMode(): void {
-  const rail = document.querySelector<HTMLElement>('.panel.controls');
-  const modeSwitch = document.getElementById('sidebar-mode-switch');
-  const searchInput = document.getElementById('sidebar-search') as HTMLInputElement | null;
-  const clearBtn = document.getElementById('sidebar-search-clear');
-  const countEl = document.getElementById('sidebar-search-count');
-  const emptyEl = document.getElementById('sidebar-search-empty');
-  if (!rail) return;
-
-  const MODE_KEY = 'tpms-sidebar-mode';
-  const sects = [...rail.querySelectorAll<HTMLDetailsElement>('.sect')];
-  const groups = [...rail.querySelectorAll<HTMLElement>('.sgroup')];
-  let savedOpen: boolean[] | null = null;
-
-  const applyViewMode = (mode: 'compact' | 'full', persist = true): void => {
-    const isCompact = mode === 'compact';
-    rail.classList.toggle('mode-compact', isCompact);
-    if (!isCompact) {
-      sects.forEach((s) => s.classList.remove('sect-revealed'));
-    }
-    modeSwitch?.querySelectorAll<HTMLButtonElement>('.mode-opt[data-view-mode]').forEach((btn) => {
-      const on = btn.dataset.viewMode === mode;
-      btn.classList.toggle('active', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-    if (persist) {
-      try { localStorage.setItem(MODE_KEY, mode); } catch { /* ignore */ }
-    }
-    refreshGroupMoreButtons();
-  };
-
-  let initialMode: 'compact' | 'full' = 'full';
-  try {
-    const saved = localStorage.getItem(MODE_KEY);
-    if (saved === 'compact' || saved === 'full') initialMode = saved;
-  } catch { /* ignore */ }
-  applyViewMode(initialMode, false);
-
-  modeSwitch?.querySelectorAll<HTMLButtonElement>('.mode-opt[data-view-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.viewMode === 'compact' ? 'compact' : 'full';
-      applyViewMode(m, true);
-    });
-  });
-
-  rail.querySelectorAll<HTMLButtonElement>('.group-more-btn[data-reveal-group]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const grpId = btn.dataset.revealGroup;
-      const grp = grpId ? document.getElementById(grpId) : null;
-      if (!grp) return;
-      grp.querySelectorAll<HTMLElement>('.sect').forEach((s) => s.classList.add('sect-revealed'));
-      refreshGroupMoreButtons();
-    });
-  });
-
-  const runFilter = (): void => {
-    const raw = (searchInput?.value ?? '').trim();
-    const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
-    if (terms.length === 0) {
-      rail.classList.remove('searching');
-      sects.forEach((s, i) => {
-        s.classList.remove('sect-hidden', 'sect-match');
-        if (savedOpen && i < savedOpen.length) s.open = savedOpen[i];
-      });
-      savedOpen = null;
-      groups.forEach((g) => g.classList.remove('sgroup-empty'));
-      if (countEl) countEl.textContent = '';
-      clearBtn?.classList.remove('show');
-      emptyEl?.classList.remove('show');
-      refreshGroupMoreButtons();
-      return;
-    }
-
-    if (!savedOpen) savedOpen = sects.map((s) => s.open);
-    rail.classList.add('searching');
-    let hits = 0;
-    sects.forEach((s) => {
-      const hay = (s.textContent || '').toLowerCase();
-      const matched = terms.every((t) => hay.includes(t));
-      s.classList.toggle('sect-hidden', !matched);
-      s.classList.toggle('sect-match', matched);
-      if (matched) {
-        s.classList.add('sect-revealed');
-        s.open = true;
-        hits++;
-      }
-    });
-    groups.forEach((g) => {
-      const anyVisible = [...g.querySelectorAll<HTMLElement>('.sect')].some(
-        (s) => !s.classList.contains('sect-hidden'),
-      );
-      g.classList.toggle('sgroup-empty', !anyVisible);
-    });
-    if (countEl) countEl.textContent = `${hits}/${sects.length}`;
-    clearBtn?.classList.add('show');
-    emptyEl?.classList.toggle('show', hits === 0);
-  };
-
-  searchInput?.addEventListener('input', runFilter);
-  searchInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && searchInput.value) {
-      e.preventDefault();
-      searchInput.value = '';
-      runFilter();
-    }
-  });
-  clearBtn?.addEventListener('click', () => {
-    if (!searchInput) return;
-    searchInput.value = '';
-    runFilter();
-    searchInput.focus();
-  });
-}
-bindSidebarSearchAndMode();
 
 // ── 批二十 CAE 仿真工作台（静态命令生成器）：设计参数→sim 管线命令链，四点共识见
 //    plans/2026-10-29_批二十-仿真工作台一期.md（显式双列映射不黑盒 / 一期仅 gyroid 诚实降级）──
@@ -2224,1341 +1862,6 @@ function bindRegionCard(): void {
 bindRegionCard();
 
 // ── LPBF 工艺模拟（v6.0 阶段 IV）──────────────────────
-// ── AI 设计助手（v6.0 阶段 V）──────────────────────
-let nlPendingExport: { fmt: 'stl' | '3mf'; name?: string } | null = null;  // name=Agent out 槽位指定文件名（规则版路径不带）
-let nlRebuildPending = false;  // NL 改参触发的重建进行中（完成时回执）
-
-const NL_LOG_KEY = 'tpms.nl.log';
-
-// ── A3：Agent mesh 导出等待器——重建完成点（runPendingNLExport 入口）唤醒 ──
-// 浏览器 M4 信号面补全：带 out 的 mesh 调用同步等到重建完成后过水密门再导出，
-// 水密失败以 verifyFail 回流修复循环（对齐 CLI verify 含水密门的语义）。
-let nlRebuildWaiters: Array<() => void> = [];
-function notifyRebuildDone(): void { const w = nlRebuildWaiters; nlRebuildWaiters = []; for (const r of w) r(); }
-function awaitNextRebuild(timeoutMs = 120_000): Promise<boolean> {
-  return new Promise((resolve) => {
-    const t = window.setTimeout(() => { nlRebuildWaiters = nlRebuildWaiters.filter((r) => r !== wake); resolve(false); }, timeoutMs);
-    const wake = () => { window.clearTimeout(t); resolve(true); };
-    nlRebuildWaiters.push(wake);
-  });
-}
-function nlAppend(text: string): void {
-  const log = document.getElementById('nl-log');
-  if (!log) return;
-  const isUser = text.startsWith('你：');
-  const div = document.createElement('div');
-  div.className = 'nl-msg ' + (isUser ? 'nl-user' : 'nl-assistant');
-  div.textContent = isUser ? text.slice(2) : text;  // textContent 转义用户原文（防注入）
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-  try { sessionStorage.setItem(NL_LOG_KEY, log.innerHTML); } catch { /* 静默 */ }
-}
-
-// ── NL 气泡内嵌重建指示（批次二 §1「重建进度条内嵌气泡」诚实版）──
-// 主管线无 progress 流（worker 单发请求）——elapsed 计时 + 完成原地替换耗时徽章，不造伪百分比
-let nlBuildTicker: ReturnType<typeof setInterval> | null = null;
-let nlBuildEl: HTMLElement | null = null;
-let nlBuildT0 = 0;
-function nlBuildStart(): void {
-  nlBuildStop();
-  const log = document.getElementById('nl-log');
-  if (!log) return;
-  const bar = document.createElement('div');
-  bar.className = 'nl-build';
-  bar.innerHTML = '<span class="nl-build-dot"></span><span class="nl-build-txt">重建中</span>';
-  log.appendChild(bar);
-  log.scrollTop = log.scrollHeight;
-  nlBuildEl = bar;
-  nlBuildT0 = performance.now();
-  nlBuildTicker = window.setInterval(() => {
-    const s = (performance.now() - nlBuildT0) / 1000;
-    const txt = bar.querySelector('.nl-build-txt') as HTMLElement | null;
-    if (txt) txt.textContent = '重建中 ' + s.toFixed(1) + 's';
-  }, 100);
-  try { sessionStorage.setItem(NL_LOG_KEY, log.innerHTML); } catch { /* 静默 */ }
-}
-function nlBuildStop(): void {
-  if (nlBuildTicker) { clearInterval(nlBuildTicker); nlBuildTicker = null; }
-}
-function nlBuildDone(ok: boolean): void {
-  nlBuildStop();
-  if (!nlBuildEl) return;
-  const s = (performance.now() - nlBuildT0) / 1000;
-  nlBuildEl.classList.add(ok ? 'nl-build-ok' : 'nl-build-bad');
-  const txt = nlBuildEl.querySelector('.nl-build-txt') as HTMLElement | null;
-  if (txt) txt.textContent = ok ? '重建完成 · ' + s.toFixed(1) + 's' : '重建失败';
-  const log = document.getElementById('nl-log');
-  if (log) { try { sessionStorage.setItem(NL_LOG_KEY, log.innerHTML); } catch { /* 静默 */ } }
-  nlBuildEl = null;
-}
-
-/** 解析结果结构化 mini 卡（字段→值键值网格+置信度徽标，Gemini UI 裁决 §1） */
-function nlCard(items: Array<{ field: string; to: string | number }>, confidence: number): void {
-  const log = document.getElementById('nl-log');
-  if (!log || !items.length) return;
-  const card = document.createElement('div');
-  card.className = 'nl-card';
-  card.innerHTML = items.map((it) =>
-    `<span class="nl-k">${it.field}</span><span class="nl-v">${String(it.to)}</span>`).join('')
-    + `<span class="nl-k">置信度</span><span class="nl-v">${Math.round(confidence * 100)}%</span>`;
-  log.appendChild(card);
-  log.scrollTop = log.scrollHeight;
-  try { sessionStorage.setItem(NL_LOG_KEY, log.innerHTML); } catch { /* 静默 */ }
-}
-
-async function nlDoExport(fmt: 'stl' | '3mf', nameOverride?: string): Promise<void> {
-  const { exportBinarySTL, export3MF } = await loadExport();
-  const sNow = getState();
-  const base = nameOverride?.replace(/\.(stl|3mf)$/i, '') ?? `tpms-${sNow.type}-p${sNow.porosity}`;
-  if (!baseGeo) throw new Error('几何尚未就绪');
-  // 网格交付门（2026-10-24 审查 #7 连带）：NL 助手导出与导出中心同口径——非水密不交付
-  const aNL = auditMeshIndices(baseGeo.attributes.position.array as Float32Array, baseGeo.index!.array as Uint32Array);
-  if (aNL.openEdges !== 0 || aNL.nonManifoldEdges !== 0 || aNL.degenTris !== 0) {
-    throw new Error(`网格未通过水密审计（开放边=${aNL.openEdges} 非流形边=${aNL.nonManifoldEdges} 退化面=${aNL.degenTris}）——不导出（与 CLI/导出中心同口径）。建议：预览档分辨率有限，可提高分辨率后重试，或降低周期数/孔隙率后重试`);
-  }
-  const pos = baseGeo.attributes.position.array as Float32Array;
-  const idx = baseGeo.index!.array as Uint32Array;
-  const scale = meshCont ? meshCont.scale : effMm(sNow);
-  if (fmt === 'stl') exportBinarySTL(pos, idx, `${base}.stl`, scale);
-  else export3MF(pos, idx, `${base}.3mf`, scale, { configName: base, porosity: sNow.porosity, endplateMm: sNow.endplateMm, structureMode: sNow.structureMode });
-  nlAppend(`助手：已导出 ${base}.${fmt} ✓`);
-}
-
-/** 重建完成后若挂起 NL 导出则执行（缓存路径与 worker 路径都会调用） */
-function runPendingNLExport(): void {
-  nlBuildDone(true);
-  notifyRebuildDone();  // Agent mesh 工具的 awaitNextRebuild 等待者（A3：导出水密门回流修复循环）
-  if (!nlPendingExport) return;
-  const { fmt, name } = nlPendingExport;
-  nlPendingExport = null;
-  nlDoExport(fmt, name).catch((err) => nlAppend(`助手：导出失败——${err instanceof Error ? err.message : String(err)}`));
-}
-
-function applyNLIntent(intent: NLIntent): void {
-  nlAppend('你：' + (document.getElementById('nl-input') as HTMLInputElement).value);
-  if (intent.kind === 'help' || intent.kind === 'unknown') { nlAppend('助手：' + intent.reply); return; }
-  const p = intent.patches;
-  const patches: Partial<AppState> = {};
-  if (p.type) patches.type = p.type as AppState['type'];
-  if (p.porosity !== undefined) patches.porosity = p.porosity;
-  if (p.cellSize !== undefined) patches.cellSize = p.cellSize;
-  if (p.thickness !== undefined) patches.thickness = p.thickness;
-  if (p.material) patches.material = p.material as AppState['material'];
-  if (p.structureMode) patches.structureMode = p.structureMode as AppState['structureMode'];
-  if (p.endplateMm !== undefined) patches.endplateMm = p.endplateMm;
-  if (p.containerShape) patches.containerShape = p.containerShape as AppState['containerShape'];
-  // 骨支架预设只补缺省项，不覆盖用户显式指定的参数（曾强制 tc4 覆盖显式 polymer，2026-08-29 定案）
-  const bonePreset = intent.actions.includes('preset-bone');
-  if (bonePreset) {
-    if (patches.material === undefined) patches.material = 'tc4';
-    if (patches.structureMode === undefined) patches.structureMode = 'solid_network';
-  }
-  const stateChanged = intent.actions.includes('reset') || Object.keys(patches).length > 0;
-  if (intent.actions.includes('reset')) {
-    setState({ ...DEFAULT_STATE });
-    const sNew = getState();
-    // 真机自体验抓漏：NL 路径此前不同步面板 UI（滑块滞留旧值，如状态 85% 面板仍显示 75%）——
-    // 与族按钮/滑块等路径的 setState→syncUI→updateBadges 统一模式对齐
-    syncUI(sNew);
-    updateBadges(sNew.type, sNew.model, sNew.material, sNew.structureMode);
-    scheduleRebuild(false);
-    nlBuildStart();          // restore 路径同挂重建指示（与 patches 路径对称；缓存命中时 Done 为 no-op）
-    scheduleHdUpgrade();
-    nlAppend('助手：已恢复默认参数 ✓');
-  } else if (Object.keys(patches).length > 0) {
-    setState(patches);
-    const sNew = getState();
-    syncUI(sNew);
-    updateBadges(sNew.type, sNew.model, sNew.material, sNew.structureMode);
-    scheduleRebuild(false);   // 关键：NL 改参必须触发重建（曾缺失 → 视图不更新、导出旧几何）
-    nlRebuildPending = true;
-    nlBuildStart();
-    scheduleHdUpgrade();      // 与滑块 change 路径同参：松手/应用后升级全高清
-    nlAppend('助手：已应用');
-    if (intent.log.length) nlCard(intent.log, intent.confidence);
-  } else {
-    nlAppend('助手：' + intent.reply);
-  }
-  for (const a of intent.actions) {
-    if (a === 'export-stl' || a === 'export-3mf') {
-      if (stateChanged) {
-        // 参数变了 → 几何是旧的（worker 异步重建），挂起到重建完成自动导出
-        nlPendingExport = { fmt: a === 'export-stl' ? 'stl' : '3mf' };
-        nlAppend('助手：参数已应用，几何重建完成后自动导出 ' + (a === 'export-stl' ? 'STL' : '3MF') + '…');
-      } else {
-        nlDoExport(a === 'export-stl' ? 'stl' : '3mf')
-          .catch((err) => nlAppend(`助手：导出失败——${err instanceof Error ? err.message : String(err)}`));
-      }
-    } else if (a === 'run-simulation') {
-      const started = runPlasticityDemo();
-      nlAppend(started
-        ? '助手：已触发数字孪生压溃仿真（主线程求解约 1–2 分钟，期间界面无响应）'
-        : '助手：仿真未启动（需实体网络模式，或已有仿真在运行）');
-    } else if (bonePreset && a === 'preset-bone') {
-      nlAppend('助手：已套用骨支架口径（Ti-6Al-4V · 实体网络，仅补缺省项）');
-    }
-  }
-}
-
-// ── 方向 A（2026-11-11）：LLM Agent 合流——工具注册表 + 设置 UI + 运行时 ──
-// 契约/拦截器/预算/冲突语义与 CLI 同源（agent-contract → tpms/agent/schema-core.mjs）；
-// 无 key 时 send() 走原 parseNL 同步路径（nl_agent 门 45 断言 + card_smoke 流零回归基线）。
-
-/** schema 双口径孔隙率 → 面板百分数域 [60,90]（钳制须披露——规则版同域纪律，门31-C） */
-function agentClampPorosity(p: number): { pct: number; clamped: boolean } {
-  const pct = p > 1 ? p : p * 100;
-  const c = Math.min(90, Math.max(60, pct));
-  return { pct: c, clamped: Math.abs(c - pct) > 1e-9 };
-}
-
-/** Agent 写/桥共用的规范状态快照（单源构建，避免双处手写飘移） */
-function agentStateSnapshot(s: Readonly<AppState>): Record<string, unknown> {
-  return {
-    type: s.type,
-    porosity: s.porosity,
-    periods: s.cellSize,
-    specimenSizeMm: s.specimenSizeMm,
-    structureMode: s.structureMode,
-    containerShape: s.containerShape,
-    material: s.material,
-    model: s.model,
-  };
-}
-
-/** Agent 写态工具执行体（主壳直接执行；harness 壳经 iframe-bridge 驱动同一对函数——双壳单源） */
-/** 解析 agent `hybrid` 规格：支持 schema 形式 `typeB[:blend[:center[:width[:axis]]]]` 或简写 `A+B@center` / `B@center` */
-function parseAgentHybridSpec(raw: string): AppState['hybrid'] | null {
-  let str = raw.trim();
-  if (!str) return null;
-  let typeBRaw = '';
-  let blendRaw = '';
-  let centerRaw = '';
-  let widthRaw = '';
-  let axisRaw = '';
-  if (str.includes('@') && !str.includes(':')) {
-    const [left, cPart] = str.split('@', 2);
-    typeBRaw = left.includes('+') ? left.split('+')[1].trim() : left.trim();
-    centerRaw = (cPart ?? '').trim();
-  } else {
-    const parts = str.split(':');
-    typeBRaw = (parts[0] ?? '').trim();
-    if (typeBRaw.includes('+')) typeBRaw = typeBRaw.split('+')[1].trim();
-    blendRaw = (parts[1] ?? '').trim();
-    centerRaw = (parts[2] ?? '').trim();
-    widthRaw = (parts[3] ?? '').trim();
-    axisRaw = (parts[4] ?? '').trim();
-  }
-  if (!typeBRaw || typeBRaw === 'custom' || !VALID.type.includes(typeBRaw as AppState['type'])) return null;
-  const blendFunction: 'linear' | 'sigmoid' = blendRaw === 'linear' ? 'linear' : blendRaw === 'sigmoid' ? 'sigmoid' : (blendRaw ? 'sigmoid' : 'linear');
-  const cNum = centerRaw !== '' ? Number(centerRaw) : 0;
-  const wNum = widthRaw !== '' ? Number(widthRaw) : 0.5;
-  const blendCenter = Number.isFinite(cNum) ? Math.max(-1, Math.min(1, cNum)) : 0;
-  const blendWidth = Number.isFinite(wNum) ? Math.max(0.1, Math.min(2.0, wNum)) : 0.5;
-  const axis: AppState['hybrid']['axis'] =
-    axisRaw === 'x' || axisRaw === 'y' || axisRaw === 'z' || axisRaw === 'radial' ? axisRaw : 'x';
-  return { enabled: true, typeB: typeBRaw as AppState['type'], blendFunction, blendCenter, blendWidth, axis };
-}
-
-async function agentMeshExec(args: Record<string, unknown>): Promise<ToolExecResult> {
-  const patches: Partial<AppState> = {};
-  const notes: string[] = [];
-  // 批廿一对抗审查 M-3：执行体不再裸信任调用方枚举（URL/JSON 面有 VALID 白名单，桥面同口径）——
-  // 非法值回落默认+notes 披露，与 sanitizeDesignState dropIfBad 语义一致（防同源注入流入 innerHTML）
-  const pickEnum = (v: unknown, list: readonly string[], dflt: string, label: string, note: (s: string) => void): string => {
-    if (typeof v !== 'string' || !list.includes(v)) { if (v !== undefined) note(`${label} 非法值已回落默认 ${dflt}`); return dflt; }
-    return v;
-  };
-  if (args.type !== undefined) patches.type = pickEnum(args.type, VALID.type, 'gyroid', 'type', (s) => notes.push(s)) as AppState['type'];
-  if (typeof args.porosity === 'number') {
-    const { pct, clamped } = agentClampPorosity(args.porosity);
-    patches.porosity = pct;
-    if (clamped) notes.push(`孔隙率 ${args.porosity} 已钳制到面板域 ${pct}%`);
-  }
-  if (typeof args.periods === 'number') {
-    const k = Math.min(5, Math.max(1, Math.round(args.periods)));
-    patches.cellSize = k;
-    if (k !== args.periods) notes.push(`周期数 ${args.periods} 已钳制到面板域 ${k}`);
-  }
-  if (args.material !== undefined) patches.material = pickEnum(args.material, VALID.material, 'auto', 'material', (s) => notes.push(s)) as AppState['material'];
-  if (args.mode !== undefined) patches.structureMode = pickEnum(args.mode, VALID.structure, 'solid_network', 'mode', (s) => notes.push(s)) as AppState['structureMode'];
-  if (typeof args.container === 'string') patches.containerShape = args.container as AppState['containerShape'];
-  if (typeof args.specimen_size_mm === 'number' && Number.isFinite(args.specimen_size_mm)) {
-    patches.specimenSizeMm = args.specimen_size_mm;
-  }
-  if (args.isoGrad === null || args.isoGrad === false) {
-    patches.isoGrad = { ...DEFAULT_STATE.isoGrad, enabled: false };
-    notes.push('isoGrad 已关闭');
-  } else if (args.isoGrad && typeof args.isoGrad === 'object' && !Array.isArray(args.isoGrad)) {
-    const ig = args.isoGrad as { values?: unknown; band?: unknown };
-    const vals = Array.isArray(ig.values)
-      ? ig.values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-      : [];
-    if (vals.length >= 2) {
-      const clampIso = (v: number) => Math.max(-1.5, Math.min(1.5, v));
-      const hard = clampIso(vals[0]);
-      const soft = clampIso(vals[vals.length - 1]);
-      const band = typeof ig.band === 'number' && Number.isFinite(ig.band) ? Math.max(0, Math.min(2, ig.band)) : 0.4;
-      patches.isoGrad = { enabled: true, hard, soft, band };
-      if (!patches.structureMode && getState().structureMode !== 'solid_network') {
-        patches.structureMode = 'solid_network';
-        notes.push('isoGrad 仅支持 solid_network，已自动切换');
-      }
-      if (args.hybrid === undefined && getState().hybrid.enabled) {
-        patches.hybrid = { ...DEFAULT_STATE.hybrid, enabled: false };
-        notes.push('isoGrad 与 hybrid 互斥，已自动关闭 hybrid');
-      }
-      notes.push(`isoGrad=[${hard.toFixed(2)}, 0, ${soft.toFixed(2)}] band=${band.toFixed(2)}`);
-    } else {
-      notes.push('isoGrad.values 需至少 2 个有限数字，已忽略');
-    }
-  }
-  if (args.hybrid === null || args.hybrid === false) {
-    patches.hybrid = { ...DEFAULT_STATE.hybrid, enabled: false };
-    notes.push('hybrid 已关闭');
-  } else if (typeof args.hybrid === 'string' && args.hybrid.trim()) {
-    const hy = parseAgentHybridSpec(args.hybrid);
-    if (hy) {
-      patches.hybrid = hy;
-      if (!patches.structureMode && getState().structureMode !== 'solid_network') {
-        patches.structureMode = 'solid_network';
-        notes.push('hybrid 仅支持 solid_network，已自动切换');
-      }
-      if (args.isoGrad === undefined && getState().isoGrad.enabled) {
-        patches.isoGrad = { ...DEFAULT_STATE.isoGrad, enabled: false };
-        notes.push('hybrid 与 isoGrad 互斥，已自动关闭 isoGrad');
-      }
-      notes.push(`hybrid=${hy.typeB}:${hy.blendFunction}:${hy.blendCenter}:${hy.blendWidth}:${hy.axis}`);
-    } else {
-      notes.push(`hybrid 规格未识别 (${args.hybrid})，已忽略`);
-    }
-  } else if (args.hybrid && typeof args.hybrid === 'object' && !Array.isArray(args.hybrid)) {
-    const ho = args.hybrid as Record<string, unknown>;
-    const rawTypeB = typeof ho.typeB === 'string' ? ho.typeB : '';
-    if (ho.enabled === false) {
-      patches.hybrid = { ...DEFAULT_STATE.hybrid, enabled: false };
-      notes.push('hybrid 已关闭');
-    } else if (rawTypeB && rawTypeB !== 'custom' && VALID.type.includes(rawTypeB as AppState['type'])) {
-      const bf = ho.blendFunction === 'linear' ? 'linear' : 'sigmoid';
-      const bc = typeof ho.blendCenter === 'number' && Number.isFinite(ho.blendCenter) ? Math.max(-1, Math.min(1, ho.blendCenter)) : 0;
-      const bw = typeof ho.blendWidth === 'number' && Number.isFinite(ho.blendWidth) ? Math.max(0.1, Math.min(2.0, ho.blendWidth)) : 1.0;
-      const ax = (ho.axis === 'x' || ho.axis === 'y' || ho.axis === 'z' || ho.axis === 'radial') ? ho.axis : 'x';
-      patches.hybrid = { enabled: true, typeB: rawTypeB as AppState['type'], blendFunction: bf, blendCenter: bc, blendWidth: bw, axis: ax };
-      if (!patches.structureMode && getState().structureMode !== 'solid_network') {
-        patches.structureMode = 'solid_network';
-        notes.push('hybrid 仅支持 solid_network，已自动切换');
-      }
-      if (args.isoGrad === undefined && getState().isoGrad.enabled) {
-        patches.isoGrad = { ...DEFAULT_STATE.isoGrad, enabled: false };
-        notes.push('hybrid 与 isoGrad 互斥，已自动关闭 isoGrad');
-      }
-      notes.push(`hybrid=${rawTypeB}:${bf}:${bc}:${bw}:${ax}`);
-    }
-  }
-  setState(patches);
-  const sNew = getState();
-  syncUI(sNew);
-  updateBadges(sNew.type, sNew.model, sNew.material, sNew.structureMode);
-  const fastScreen = args.fastScreen === true;
-  scheduleRebuild(fastScreen);
-  nlRebuildPending = true;
-  if (!fastScreen) scheduleHdUpgrade();
-  const sizeNote = sNew.specimenSizeMm != null ? ` L=${sNew.specimenSizeMm}mm` : '';
-  let outNote = '';
-  if (typeof args.out === 'string' && args.out) {
-    // A3：同步等重建→水密门→导出（失败以 verifyFail 回流修复菜单）；超时兜底=挂起后台导出
-    const rebuilt = await awaitNextRebuild();
-    if (!rebuilt) {
-      nlPendingExport = { fmt: 'stl', name: args.out };
-      outNote = `；重建超时，已挂起后台导出 ${args.out}`;
-    } else {
-      const baseSummary = `${sNew.type} p=${sNew.porosity}% k=${sNew.cellSize}${sizeNote}${notes.length ? '；' + notes.join('；') : ''}`;
-      try {
-        await nlDoExport('stl', args.out);
-        return { ok: true, summary: `已导出 ${args.out}（水密门通过）——${baseSummary}`, state: agentStateSnapshot(sNew) };
-      } catch (e) {
-        return {
-          ok: false,
-          verifyFail: true,   // 触发下一轮 apply_repair（降 periods/换族/调孔隙率）
-          summary: `导出被水密门拒绝——${e instanceof Error ? e.message : String(e)}。当前设计：${baseSummary}。请在修复菜单中选择补丁后重试`,
-          state: agentStateSnapshot(sNew),
-        };
-      }
-    }
-  }
-  return {
-    ok: true,
-    summary: `已更新设计：${sNew.type} p=${sNew.porosity}% k=${sNew.cellSize}${sizeNote} ${sNew.structureMode} ${sNew.containerShape}（几何重建中）${notes.length ? '；' + notes.join('；') : ''}${outNote}`,
-    state: agentStateSnapshot(sNew),
-  };
-}
-
-// bugs.md 2026-11-11 登记：薄壁端 medial EDT 无局部极大点 → rep.minWallMm.medial=NaN → Number(NaN.toFixed(3)) 被 JSON.stringify 序列化为 null，
-// LLM/驾驶舱消费方读到 null 与「未测量」不可区分——按登记处置归一为披露字符串（harness 消费端 typeof 守卫兼容，见 harness-main.ts 显示位同步收窄）。
-const fmtMedialMm = (v: number) => Number.isFinite(v)
-  ? Number(v.toFixed(3))
-  : 'n/a（薄壁无中面采样点）';
-
-async function agentVerifyExec(args: Record<string, unknown>): Promise<ToolExecResult> {
-  // design_verify 与 mesh 同槽位：先应用设计参数（无 out），再从新状态直接体素审计
-  const fastScreen = args.resolution !== undefined && Number(args.resolution) <= 36;
-  await agentMeshExec({ type: args.type, porosity: args.porosity, periods: args.periods, material: args.material, mode: args.mode, container: args.container, specimen_size_mm: args.specimen_size_mm, isoGrad: args.isoGrad, hybrid: args.hybrid, fastScreen });
-  const s = getState();
-  if (s.model === 'strut') return { ok: false, summary: '线框模式无壁厚语义——制造检查仅支持曲面族' };
-  const unsupported = voxelUnsupportedReasons(s);
-  if (unsupported.length) return { ok: false, summary: `体素口径守卫拒绝：${unsupported.join('、')}（审计结果将不对应交付几何）` };
-  const Rmfg = Math.min(96, Math.max(24, Math.round(Number(args.resolution ?? 48))));
-  const exp = await loadExport();
-  const vox = exp.buildVoxelModel({
-    type: s.type, periods: s.cellSize, weights: s.weights,
-    structureMode: s.structureMode, containerShape: s.containerShape,
-    thickness: s.thickness, targetPorosity: s.porosity / 100, iso: 0,
-    customFormula: s.customFormula, stress: s.stress,
-  }, Rmfg);
-  const hMm = vox.hWc * effMm(s);
-  const { auditManufacturing } = await import('./physics/manufacturing-audit');
-  const rep = auditManufacturing(vox, hMm, { minWallMm: 0.4 });
-  const tort = analyzeTortuosity3D(
-    {
-      type: s.type, customFormula: s.customFormula, weights: s.weights,
-      periods: s.cellSize, mode: s.structureMode, gradientDir: s.gradientDir,
-      container: s.containerShape, isoUsed: vox.isoUsed, endplateMm: s.endplateMm,
-    },
-    Math.min(40, Rmfg),
-  );
-  const fmtTau = (v: number) => (Number.isFinite(v) ? Number(v.toFixed(3)) : null);
-  const suggestions: string[] = [];
-  if (rep.warnings.length) suggestions.push('壁厚不足：优先降 periods 或换低谐波曲面族后重调 tpms_mesh；升 resolution 次之');
-  if (rep.mainPoreFraction < 0.999) suggestions.push(`孔隙未全连通（主域 ${(rep.mainPoreFraction * 100).toFixed(1)}%）——换族或降孔隙率`);
-  const verdict = rep.warnings.length === 0 ? 'pass' : 'fail';
-  return {
-    ok: true,
-    verifyFail: verdict === 'fail',   // A3-M4：触发下一轮有界修复菜单注入
-    summary: JSON.stringify({
-      verdict, stage: 'manufacturing-audit',
-      minWallMm: fmtMedialMm(rep.minWallMm.medial), minThroatMm: fmtMedialMm(rep.minThroatMm.medial),
-      closedDomains: rep.closedDomains, closedPoreFraction: Number((rep.closedPoreFraction * 100).toFixed(2)),
-      mainPoreFraction: Number((rep.mainPoreFraction * 100).toFixed(1)),
-      tortuosity: { tau: tort.tau.map(fmtTau), percolating: tort.percolating, gridN: tort.gridN },
-      warnings: rep.warnings, suggestions, R: rep.R, minWallThresholdMm: 0.4,
-    }),
-  };
-}
-
-async function agentScenarioExec(args: Record<string, unknown>): Promise<ToolExecResult & { data?: Record<string, unknown> }> {
-  const resolved = resolveScenarioPreset(String(args.design ?? ''));
-  if (!resolved.ok) return { ok: false, summary: resolved.error };
-  const preset = resolved.preset;
-  if (preset) {
-    if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = null; }
-    if (hdUpgradeTimer) { clearTimeout(hdUpgradeTimer); hdUpgradeTimer = null; }
-    const { pct } = agentClampPorosity(preset.porosity);
-    const k = Math.min(5, Math.max(1, Math.round(preset.periods)));
-    setState({
-      type: preset.type as AppState['type'],
-      porosity: pct,
-      cellSize: k,
-      material: preset.material as AppState['material'],
-      structureMode: preset.mode as AppState['structureMode'],
-      containerShape: preset.container as AppState['containerShape'],
-      specimenSizeMm: preset.specimenSizeMm,
-    });
-    const sApplied = getState();
-    syncUI(sApplied);
-    updateBadges(sApplied.type, sApplied.model, sApplied.material, sApplied.structureMode);
-  }
-  const s = getState();
-  if (!baseGeo || !baseGeo.index) {
-    scheduleRebuild(false);
-    await awaitNextRebuild(15_000);
-  }
-  const baseR = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
-  const startR = (s.type === 'gyroid' || s.type === 'diamond')
-    ? Math.min(96, Math.max(baseR, s.cellSize * 22))
-    : baseR;
-  const hdOk = baseGeo && baseGeo.index ? await ensureExportGradeGeometry(s, startR) : false;
-  if (!hdOk || !baseGeo || !baseGeo.index) {
-    return { ok: false, summary: `场景 ${resolved.design} 几何构建未就绪`, state: agentStateSnapshot(s) };
-  }
-  let pos = baseGeo.attributes.position.array as Float32Array;
-  let idx = baseGeo.index.array as Uint32Array;
-  let a7 = auditMeshIndices(pos, idx);
-  if (a7.openEdges !== 0 || a7.nonManifoldEdges !== 0 || a7.degenTris !== 0) {
-    const escR = Math.min(128, Math.max(startR + 8, s.cellSize * 32));
-    if (escR > lastBuildResolution && await ensureExportGradeGeometry(s, escR)) {
-      pos = baseGeo.attributes.position.array as Float32Array;
-      idx = baseGeo.index.array as Uint32Array;
-      a7 = auditMeshIndices(pos, idx);
-    }
-  }
-  const watertight = a7.openEdges === 0 && a7.nonManifoldEdges === 0 && a7.degenTris === 0;
-  const estRes = await agentEstimateExec({
-    type: s.type,
-    porosity: s.porosity / 100,
-    material: s.material === 'auto' ? 'tc4' : s.material,
-    cellSize: effWidthMm(s) / Math.max(1, s.cellSize),
-  });
-  const estimate = estRes.ok ? (JSON.parse(estRes.summary) as Record<string, unknown>) : {};
-  let voxReport: Record<string, unknown> | null = null;
-  const unsupported = voxelUnsupportedReasons(s);
-  if (s.model !== 'strut' && unsupported.length === 0) {
-    const Rmfg = 32;
-    const exp = await loadExport();
-    const vox = exp.buildVoxelModel({
-      type: s.type,
-      periods: s.cellSize,
-      weights: s.weights,
-      structureMode: s.structureMode,
-      containerShape: s.containerShape,
-      thickness: s.thickness,
-      targetPorosity: s.porosity / 100,
-      iso: 0,
-      customFormula: s.customFormula,
-      stress: s.stress,
-    }, Rmfg);
-    const { auditManufacturing } = await import('./physics/manufacturing-audit');
-    const rep = auditManufacturing(vox, vox.hWc * effMm(s), { minWallMm: 0.4 });
-    voxReport = {
-      R: Rmfg,
-      solidElems: vox.solidCount,
-      voxelPorosity: Number((1 - vox.solidCount / (Rmfg ** 3)).toFixed(4)),
-      minWallMm: fmtMedialMm(rep.minWallMm.medial),
-      minThroatMm: fmtMedialMm(rep.minThroatMm.medial),
-      mainPoreFractionPct: Number((rep.mainPoreFraction * 100).toFixed(1)),
-      warnings: rep.warnings,
-    };
-  }
-  let overhangCriticalPct: number | null = null;
-  if (watertight) {
-    try {
-      const { auditOverhang } = await import('./physics/printability-audit');
-      const oh = auditOverhang(pos, idx, [0, 0, 1], 45);
-      overhangCriticalPct = Number((oh.criticalAreaRatio * 100).toFixed(2));
-    } catch { /* 开放或退化体积跳过悬垂角 */ }
-  }
-  const meshPorosity = lastMeshSolidFraction != null ? Number((1 - lastMeshSolidFraction).toFixed(4)) : null;
-  const triCount = (idx.length / 3) | 0;
-  const baseName = `tpms-${s.type}-p${s.porosity}-${s.structureMode}`;
-  const payload: Record<string, unknown> = {
-    command: 'scenario',
-    design: resolved.design,
-    source: preset ? 'builtin-preset' : 'viewport-state',
-    label: preset?.label ?? `当前视口场景 (${s.type} p=${s.porosity}%)`,
-    watertight,
-    meshAudit: { openEdges: a7.openEdges, nonManifoldEdges: a7.nonManifoldEdges, degenTris: a7.degenTris, tris: triCount },
-    meshPorosity,
-    voxel: voxReport,
-    overhang45CriticalPct: overhangCriticalPct,
-    estimate,
-    deliverables: [`${baseName}.stl`, `${baseName}-voxel.inp`, `${baseName}-polymesh.zip`],
-    caliber: 'M5 场景端到端验证（精确网格水密门 + C3D8 体素双口径核验 + 45° 悬垂审计 + 解析力学/CFD 估标）',
-  };
-  return {
-    ok: watertight,
-    summary: JSON.stringify(payload),
-    state: agentStateSnapshot(s),
-    data: payload,
-  };
-}
-
-async function agentSimulateExec(args: Record<string, unknown>): Promise<BridgeResult> {
-  const pArgs = (args.params && typeof args.params === 'object' ? args.params : args) as Record<string, unknown>;
-  const pickNum = (key: string, fallback: number): number => {
-    const v = pArgs[key] ?? args[key];
-    return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-  };
-  const mode = String(args.mode ?? 'all-fast') as
-    | 'compression'
-    | 'homogenization'
-    | 'yield-impact'
-    | 'printability'
-    | 'lpbf'
-    | 'tissue'
-    | 'levelset'
-    | 'phononic'
-    | 'all-fast';
-  const s = getState();
-  const rho = Math.max(0.02, Math.min(0.95, lastMeshSolidFraction ?? (1 - s.porosity / 100)));
-  const matKey = s.material === 'auto' ? 'tc4' : s.material;
-  const baseE = BASE_MODULUS[matKey] ?? BASE_MODULUS.tc4;
-  const sigmaYs = BASE_YIELD_STRENGTH[matKey] ?? BASE_YIELD_STRENGTH.tc4;
-  const result: Record<string, unknown> = {
-    mode,
-    type: s.type,
-    porosityPct: s.porosity,
-    periods: s.cellSize,
-    material: matKey,
-    structureMode: s.structureMode,
-  };
-
-  if (mode === 'homogenization' || mode === 'all-fast') {
-    const { orthotropicCompliance, sampleDirectionalGrid, directionalModulus } = await loadHomogenization();
-    const anis = estimateAnisotropicStiffness(rho, s.type);
-    const S = orthotropicCompliance(anis.E[0], anis.E[1], anis.E[2], 0.3);
-    const grid = sampleDirectionalGrid(S, 24, 48);
-    const eMinGPa = Number((grid.emin * baseE).toFixed(3));
-    const eMaxGPa = Number((grid.emax * baseE).toFixed(3));
-    result.homogenization = {
-      Ex_GPa: Number((anis.E[0] * baseE).toFixed(3)),
-      Ey_GPa: Number((anis.E[1] * baseE).toFixed(3)),
-      Ez_GPa: Number((anis.E[2] * baseE).toFixed(3)),
-      Emin_GPa: eMinGPa,
-      Emax_GPa: eMaxGPa,
-      E100_GPa: Number((directionalModulus(S, 1, 0, 0) * baseE).toFixed(3)),
-      anisotropyRatio: Number((eMaxGPa / Math.max(1e-6, eMinGPa)).toFixed(2)),
-    };
-  }
-
-  if (mode === 'yield-impact' || mode === 'all-fast') {
-    const ys = await loadYieldSurface();
-    const d = ys.deriveScaffoldYieldConfigs(rho, s.type, s.porosity / 100, matKey);
-    const rawSig = Array.isArray(args.sigma0) && args.sigma0.length === 3 ? args.sigma0.map(Number) : [-10, 0, 0];
-    const sigma0: [number, number, number] = [
-      Number.isFinite(rawSig[0]) && Math.hypot(rawSig[0], rawSig[1], rawSig[2]) > 1e-6 ? rawSig[0] : -10,
-      Number.isFinite(rawSig[1]) ? rawSig[1] : 0,
-      Number.isFinite(rawSig[2]) ? rawSig[2] : 0,
-    ];
-    const crit = ys.criticalMode([
-      { kind: 'hill48', config: d.hill },
-      { kind: 'tsaiwu', config: d.tsaiwu },
-      { kind: 'gurson', config: d.gurson },
-      { kind: 'drucker-prager', config: d.dp },
-    ], sigma0);
-    const cr = computeCrush(rho, s.type, sigmaYs);
-    const md = computeModal(rho, s.type, s.cellSize);
-    result.yieldImpact = {
-      sigma0_MPa: sigma0,
-      sigmaPlRef_MPa: Number(d.sigmaPl.toFixed(2)),
-      criticalCriterion: crit ? ys.YIELD_CRITERIA_LABEL[crit.kind] : 'n/a',
-      safetyFactor: crit ? Number(Math.min(999, crit.result.sf).toFixed(2)) : null,
-      envelopeRadius_MPa: crit ? Number(crit.result.envelopeRadius.toFixed(2)) : null,
-      sea_J_per_g: Number(cr.seaJPerG.toFixed(2)),
-      epsilonD_pct: Number((cr.epsilonD * 100).toFixed(1)),
-      f1_Hz: Number(md.f1.toFixed(1)),
-    };
-  }
-
-  if (mode === 'printability' || mode === 'all-fast') {
-    if (!baseGeo || !baseGeo.index) await awaitNextRebuild(15_000);
-    const fastPrintR = mode === 'all-fast'
-      ? Math.min(32, hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize))
-      : undefined;
-    if (baseGeo && baseGeo.index && (await ensureExportGradeGeometry(s, fastPrintR))) {
-      try {
-        const { auditOverhang, searchBuildOrientation } = await import('./physics/printability-audit');
-        const pos = baseGeo.attributes.position.array as Float32Array;
-        const idx = baseGeo.index.array as Uint32Array;
-        const oh = auditOverhang(pos, idx, [0, 0, 1], 45);
-        const opt = searchBuildOrientation(pos, idx, 45, 96);
-        result.printability = {
-          tris: oh.tris,
-          criticalDeg: oh.criticalDeg,
-          downFacingPct: Number(((oh.downFacingArea / Math.max(1e-12, oh.totalArea)) * 100).toFixed(1)),
-          criticalAreaPct: Number((oh.criticalAreaRatio * 100).toFixed(2)),
-          bestDir: opt.bestDir.map((v) => Number(v.toFixed(3))),
-          bestCriticalAreaPct: Number((opt.bestCriticalRatio * 100).toFixed(2)),
-        };
-      } catch (err) {
-        result.printabilityError = err instanceof Error ? err.message : String(err);
-      }
-    } else {
-      result.printabilityError = '网格未就绪，无法审计悬垂角';
-    }
-  }
-
-  if (mode === 'compression' || mode === 'all-fast') {
-    if (s.structureMode !== 'solid_network') {
-      const msg = `弹塑性压缩数字孪生目前仅支持 solid_network 模式（当前为 ${s.structureMode}）`;
-      if (mode === 'compression') {
-        return { ok: false, summary: msg, state: agentStateSnapshot(s) };
-      }
-      result.compressionError = msg;
-    } else {
-    const { pruneUnloadedVoxels } = await loadDigitalTwin();
-    const { mapElementFieldToVertexColors } = await loadPlasticityColor();
-    const R = 8;
-    const solvePeriods = 1;
-    const { solid, pruned, prunedDetail } = voxelizeCurrentTPMS(R, pruneUnloadedVoxels, solvePeriods);
-    const syRel = sigmaYs / (baseE * 1000);
-    const res = await runCompressionDigitalTwinAsync({
-      R,
-      solid,
-      porosity: s.porosity / 100,
-      sigmaYRatio: syRel,
-      failureStrain: 0.025,
-      hardening: 0.05,
-      steps: 7,
-      maxStrain: 0.035,
-      tol: mode === 'all-fast' ? 1.5e-4 : 1e-4,
-      maxIter: mode === 'all-fast' ? 24 : 28,
-      pcgTol: mode === 'all-fast' ? 1.5e-4 : 1e-4,
-      pcgMaxIter: mode === 'all-fast' ? 200 : 350,
-      maxSubsteps: mode === 'all-fast' ? 8 : 20,
-      minSubstepFrac: mode === 'all-fast' ? 1 / 8 : 1 / 32,
-      type: s.type,
-    });
-    const geo = baseGeo;
-    const pos = geo?.getAttribute('position')?.array as Float32Array | undefined;
-    if (geo && pos) {
-      let vmMaxAll = 0;
-      for (let i = 0; i < res.vonMises.length; i++) vmMaxAll = Math.max(vmMaxAll, res.vonMises[i]);
-      const normPos = new Float32Array(pos.length);
-      const kPer = Math.max(1, s.cellSize);
-      for (let i = 0; i < pos.length; i++) {
-        const u = Math.max(-1, Math.min(1, pos[i] / Math.PI));
-        if (kPer > 1) {
-          const frac = ((u + 1) * 0.5 * kPer) % 1;
-          normPos[i] = (frac < 0 ? frac + 1 : frac) * 2 - 1;
-        } else {
-          normPos[i] = u;
-        }
-      }
-      if (!geo.getAttribute('color')) {
-        geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.length), 3));
-      }
-      const colors = mapElementFieldToVertexColors(normPos, R, res.vonMises, 0, vmMaxAll || 1, sampleCoolWarmInto);
-      (geo.getAttribute('color').array as Float32Array).set(colors);
-      geo.getAttribute('color').needsUpdate = true;
-      if (meshFill && meshFill.material instanceof THREE.Material) {
-        (meshFill.material as THREE.MeshPhysicalMaterial).vertexColors = true;
-        meshFill.material.needsUpdate = true;
-      }
-      requestRender();
-    }
-    const eMPa = baseE * 1000;
-    const curveMPa = res.curve.map((c) => ({
-      strain: Number(c.strain.toFixed(5)),
-      stressMPa: Number((c.stress * eMPa).toFixed(3)),
-      peeq: Number(c.peeq.toExponential(2)),
-      activeElems: c.activeElems,
-    }));
-    const effModGPa = curveMPa.length >= 2 && curveMPa[1].strain > 0
-      ? Number(((curveMPa[1].stressMPa / curveMPa[1].strain) / 1000).toFixed(3))
-      : null;
-    let maxStressMPa = 0;
-    for (const pt of curveMPa) if (pt.stressMPa > maxStressMPa) maxStressMPa = pt.stressMPa;
-    result.compression = {
-      R,
-      solveScope: s.cellSize > 1 ? `1-cell RVE 周期代理 (R=${R}→${s.cellSize}³ 视口云图)` : `全试样 (R=${R})`,
-      allConverged: res.allConverged,
-      collapsed: res.collapsed,
-      collapseStrain: res.collapseStrain != null ? Number(res.collapseStrain.toFixed(4)) : null,
-      effectiveModulusGPa: effModGPa,
-      maxStressMPa: Number(maxStressMPa.toFixed(2)),
-      plateauStressMPa: Number.isFinite(res.plateauStress) ? Number((res.plateauStress * eMPa).toFixed(2)) : null,
-      dtVsRefRatio: Number.isFinite(res.calibrationRatio) ? Number(res.calibrationRatio.toFixed(2)) : null,
-      totalDead: res.totalDead,
-      maxPEEQ: Number((res.peeq.length ? res.peeq.reduce((a, b) => Math.max(a, b), 0) : 0).toExponential(2)),
-      pruned,
-      prunedDetail,
-      elapsedMs: Math.round(res.elapsedMs),
-      curve: curveMPa,
-      vertexColored: Boolean(geo && pos),
-    };
-    }
-  }
-
-  if (mode === 'lpbf') {
-    const { simulateLPBF } = await loadLpbf();
-    const power = Math.min(600, Math.max(50, pickNum('power', 200)));
-    const speed = Math.min(3.0, Math.max(0.1, pickNum('speed', 1.0)));
-    const totalTime = Math.min(5e-3, Math.max(1e-4, pickNum('totalTime', 1.2e-3)));
-    const res = simulateLPBF({ N: 32, dx: 25e-6, power, speed, totalTime });
-    result.lpbf = {
-      N: 32,
-      dxUm: 25,
-      powerW: power,
-      speedMs: speed,
-      window: res.window,
-      peakTemperatureK: Math.round(res.peakTemperature),
-      meltPoolVoxels: res.meltPoolVoxels,
-      coolingRateKs: Math.round(res.coolingRate),
-      thermalGradientKm: Math.round(res.thermalGradient),
-      gR: Number(res.gR.toExponential(3)),
-      residualStressMPa: Number((res.residualStress / 1e6).toFixed(1)),
-      distortionUm: Number((res.distortion * 1e6).toFixed(2)),
-      energyDensityJm3: Number(res.energyDensity.toExponential(3)),
-      energyBalancePct: Number((res.energyBalance * 100).toFixed(3)),
-      stabilityOk: res.stability.ok,
-      elapsedMs: Math.round(res.elapsedMs),
-    };
-  }
-
-  if (mode === 'tissue' || mode === 'levelset' || mode === 'phononic') {
-    const analyticSupported = analyticFieldValue(s.type, 0, 0, 0, s.weights) !== null;
-    if (s.type === 'custom' || s.hybrid.enabled || s.isoGrad.enabled || (s.structureMode !== 'solid_network' && !analyticSupported)) {
-      return {
-        ok: false,
-        summary: `${mode} 体素求解暂不支持 custom/hybrid/isoGrad 或非解析族 shell 模式（当前 type=${s.type}, mode=${s.structureMode}）`,
-        state: agentStateSnapshot(s),
-      };
-    }
-
-    const buildVoxelMask = (R: number, overridePeriods?: number, forceCube = false): Uint8Array => {
-      const kk = overridePeriods ?? s.cellSize;
-      if (s.structureMode === 'solid_network' && !forceCube) {
-        return voxelizeCurrentTPMS(R, () => ({ islands: 0, dangling: 0 }), overridePeriods).solid;
-      }
-      if (s.structureMode === 'solid_network' && forceCube) {
-        const fn = getTpmsFunction(s.type, s.customFormula);
-        const V = new Float64Array(R * R * R);
-        for (let iz = 0; iz < R; iz++) {
-          const wz = kk * (-Math.PI + (2 * Math.PI * (iz + 0.5)) / R);
-          for (let iy = 0; iy < R; iy++) {
-            const wy = kk * (-Math.PI + (2 * Math.PI * (iy + 0.5)) / R);
-            for (let ix = 0; ix < R; ix++) {
-              const wx = kk * (-Math.PI + (2 * Math.PI * (ix + 0.5)) / R);
-              const av = analyticFieldValue(s.type, wx, wy, wz, s.weights);
-              V[ix + iy * R + iz * R * R] = av !== null ? av : fn(wx, wy, wz, s.weights);
-            }
-          }
-        }
-        const sorted = Float64Array.from(V).sort();
-        const targetSolid = Math.max(0.02, Math.min(0.98, 1 - s.porosity / 100));
-        const idx = Math.min(sorted.length - 1, Math.max(0, Math.round(targetSolid * sorted.length)));
-        const iso = sorted[idx];
-        const out = new Uint8Array(R * R * R);
-        for (let i = 0; i < out.length; i++) out[i] = V[i] < iso ? 1 : 0;
-        return out;
-      }
-      const sp: SectionAnalysisParams = {
-        type: s.type,
-        customFormula: s.customFormula,
-        weights: [...s.weights] as [number, number, number, number],
-        periods: kk,
-        mode: s.structureMode,
-        gradientDir: s.gradientDir,
-        container: forceCube ? 'cube' : s.containerShape,
-        isoUsed: overridePeriods == null && lastIsoUsed ? lastIsoUsed : baseIso(s) || Math.max(0.05, s.thickness * 0.75),
-        endplateMm: forceCube || overridePeriods != null ? 0 : s.endplateMm,
-      };
-      const out = new Uint8Array(R * R * R);
-      for (let iz = 0; iz < R; iz++) {
-        const pz = -1 + (2 * (iz + 0.5)) / R;
-        for (let iy = 0; iy < R; iy++) {
-          const py = -1 + (2 * (iy + 0.5)) / R;
-          for (let ix = 0; ix < R; ix++) {
-            const px = -1 + (2 * (ix + 0.5)) / R;
-            out[ix + iy * R + iz * R * R] = isSolidAt(sp, px, py, pz) ? 1 : 0;
-          }
-        }
-      }
-      return out;
-    };
-
-    if (mode === 'tissue') {
-      const { simulateTissueGrowth } = await loadTissue();
-      const R = Math.min(24, Math.max(16, Math.round(pickNum('R', 20))));
-      const days = Math.min(42, Math.max(7, Math.round(pickNum('days', 28))));
-      const solid = buildVoxelMask(R);
-      const res = simulateTissueGrowth({ R, solid, days });
-      const lastO2 = res.o2Frames[res.o2Frames.length - 1];
-      if (!baseGeo || !baseGeo.index) await awaitNextRebuild(10_000);
-      const geo = baseGeo;
-      const pos = geo?.attributes.position?.array as Float32Array | undefined;
-      let vertexColored = false;
-      if (geo && pos && lastO2) {
-        const { mapElementFieldToVertexColors } = await loadPlasticityColor();
-        const normPos = new Float32Array(pos.length);
-        for (let i = 0; i < pos.length; i++) {
-          normPos[i] = Math.max(-1, Math.min(1, pos[i] / Math.PI));
-        }
-        const colors = mapElementFieldToVertexColors(normPos, R, lastO2, 0, 1, sampleCoolWarmInto);
-        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        geo.attributes.color.needsUpdate = true;
-        if (meshFill && meshFill.material instanceof THREE.MeshPhysicalMaterial) {
-          meshFill.material.vertexColors = true;
-          meshFill.material.needsUpdate = true;
-        }
-        vertexColored = true;
-      }
-      const lastStat = res.stats[res.stats.length - 1];
-      result.tissue = {
-        R,
-        days,
-        finalMeanO2: Number((lastStat?.meanO2 ?? 0).toFixed(4)),
-        finalViabilityPct: Number(((lastStat?.viability ?? 0) * 100).toFixed(1)),
-        finalNecrosisPct: Number((lastStat?.necrosisPct ?? 0).toFixed(1)),
-        finalMineralPct: Number((lastStat?.mineralPct ?? 0).toFixed(1)),
-        meanO2Core: Number(res.meanO2Core.toFixed(4)),
-        meanO2Shell: Number(res.meanO2Shell.toFixed(4)),
-        coreToShellO2Ratio: Number((res.meanO2Shell > 1e-6 ? res.meanO2Core / res.meanO2Shell : 0).toFixed(3)),
-        massBalancePct: Number((res.massBalance * 100).toFixed(3)),
-        curve: res.stats,
-        vertexColored,
-        elapsedMs: Math.round(res.elapsedMs),
-      };
-    }
-
-    if (mode === 'levelset') {
-      const { phiToVField } = await loadLevelSet();
-      const R = Math.min(20, Math.max(12, Math.round(pickNum('R', 16))));
-      const steps = Math.min(16, Math.max(2, Math.round(pickNum('steps', 4))));
-      const wStiff = pickNum('wStiff', 1);
-      const wFlow = pickNum('wFlow', 0.25);
-      const solid = buildVoxelMask(R);
-      const phi0 = new Float64Array(R * R * R);
-      for (let i = 0; i < phi0.length; i++) phi0[i] = solid[i] ? 1 : -1;
-      const res = await runLevelSetAsync({ R, phi0, steps, wStiff, wFlow });
-      const c0 = res.compliance[0] ?? 0;
-      const cEnd = res.compliance[res.compliance.length - 1] ?? c0;
-      const complianceDropPct = c0 > 1e-12 ? ((c0 - cEnd) / c0) * 100 : 0;
-      const f0 = res.flowProxy[0] ?? 0;
-      const fEnd = res.flowProxy[res.flowProxy.length - 1] ?? f0;
-      const sfEnd = res.solidFraction[res.solidFraction.length - 1] ?? (res.solidFraction[0] ?? 0);
-      const applyToViewport = pArgs.applyToViewport !== false && args.applyToViewport !== false;
-      let appliedToViewport = false;
-      let vertCount = 0;
-      let triCount = 0;
-      if (applyToViewport) {
-        const vField = phiToVField(res.phi, R, 0);
-        if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = null; }
-        if (hdUpgradeTimer) { clearTimeout(hdUpgradeTimer); hdUpgradeTimer = null; }
-        bridge.invalidate();
-        const surf = buildSurface({
-          type: s.type,
-          iso: 0,
-          periods: s.cellSize,
-          resolution: R,
-          targetPorosity: undefined as unknown as number,
-          weights: [...s.weights] as [number, number, number, number],
-          structureMode: 'solid_network',
-          containerShape: s.containerShape,
-          thickness: s.thickness,
-          gradientDir: s.gradientDir,
-          hybrid: s.hybrid,
-          customFormula: s.customFormula,
-          preview: true,
-          endplateMm: s.endplateMm,
-          mmPerWc: effMm(s),
-          gpuVField: vField,
-        });
-        if (surf.type === 'result' && surf.positions && surf.normals && surf.indices && surf.vertCount > 0 && surf.triCount > 0) {
-          lastPorosityEstimate = surf.porosityEstimate;
-          lastMeshSolidFraction = surf.meshSolidFraction ?? null;
-          lastIsoUsed = surf.isoUsed;
-          lastBuildResolution = R;
-          lastAppliedGeometryKey = buildRequestKey(s, R);
-          levelsetOverrideStateKey = geometryStateKey(s);
-          if (surf.surfaceArea != null && surf.envelopeVolume != null) {
-            lastPhysicsMetrics = computePhysicsMetrics(
-              s.type,
-              surf.porosityEstimate,
-              surf.surfaceArea,
-              surf.envelopeVolume,
-              s.material,
-              s.structureMode,
-            );
-          }
-          if (microTimer) { clearTimeout(microTimer); microTimer = null; }
-          lastMicroTort = '水平集派生结果暂不支持';
-          lastMicroStiff = '—';
-          applyGeometry(surf.positions, surf.normals, surf.indices, surf.vertCount, surf.triCount);
-          appliedToViewport = true;
-          vertCount = surf.vertCount;
-          triCount = surf.triCount;
-        }
-      }
-      result.levelset = {
-        R,
-        steps,
-        wStiff,
-        wFlow,
-        initialCompliance: Number(c0.toFixed(4)),
-        finalCompliance: Number(cEnd.toFixed(4)),
-        complianceDropPct: Number(complianceDropPct.toFixed(2)),
-        initialFlowProxy: Number(f0.toFixed(4)),
-        finalFlowProxy: Number(fEnd.toFixed(4)),
-        finalSolidPct: Number((sfEnd * 100).toFixed(1)),
-        gradNormMean: Number(res.gradNormMean.toFixed(3)),
-        appliedToViewport,
-        vertCount,
-        triCount,
-        elapsedMs: Math.round(res.elapsedMs),
-      };
-    }
-
-    if (mode === 'phononic') {
-      const { solvePhononicBands } = await loadPhononic();
-      const rawN = Math.round(pickNum('N', 7));
-      const N = Math.min(11, Math.max(5, rawN % 2 === 0 ? rawN + 1 : rawN));
-      const solid = buildVoxelMask(N, 1, true);
-      const rhoS = matKey === 'polymer' ? 1250 : matKey === 'thermal' ? 2700 : 4430;
-      const matrixEPa = baseE * 1e9;
-      const unitMm = (s.specimenSizeMm ?? s.cellSize) / Math.max(1, s.cellSize);
-      const cellSizeM = pickNum('cellSizeM', unitMm * 1e-3);
-      try {
-        const res = solvePhononicBands({
-          N,
-          solid,
-          rhoS,
-          matrixEPa,
-          cellSizeM,
-          numBands: 8,
-          kPointsPerSeg: 4,
-          maxIter: 100,
-        });
-        const hzOf = (w: number) => w / (2 * Math.PI);
-        const waveSpeedRatio = res.cTargetMs > 0 ? res.cMeasuredMs / res.cTargetMs : 0;
-        result.phononic = {
-          N,
-          rhoS,
-          matrixEGPa: baseE,
-          cellSizeMm: Number((cellSizeM * 1000).toFixed(3)),
-          zeroModesAtGamma: res.zeroModesAtGamma,
-          waveSpeedRatio: Number(waveSpeedRatio.toFixed(3)),
-          relativeDensity: Number(res.solidFraction.toFixed(3)),
-          bandgaps: res.bandgaps.map((g) => ({
-            lowerHz: Math.round(hzOf(g.lower)),
-            upperHz: Math.round(hzOf(g.upper)),
-            bgPct: Number(g.bgPct.toFixed(2)),
-            between: g.between,
-          })),
-          pathX: res.pathX,
-          ticks: pathTicks(res),
-          bandsHz: res.bands.map((b) => b.map((w) => Number(hzOf(w).toFixed(1)))),
-          elapsedMs: Math.round(res.elapsedMs),
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          summary: `声子能带求解失败：${err instanceof Error ? err.message : String(err)}`,
-          state: agentStateSnapshot(s),
-        };
-      }
-    }
-  }
-
-  return { ok: true, summary: JSON.stringify(result), state: agentStateSnapshot(s), data: result };
-}
-
-async function agentExportCaeExec(args: Record<string, unknown>): Promise<BridgeResult> {
-  const fmt = String(args.fmt ?? 'pkg').toLowerCase();
-  const allowed = ['pkg', 'inp', 'ofmesh', 'rvestl', 'caesuite', 'stl', '3mf', 'gcode', 'py', 'm', 'bibtex', 'design'];
-  if (!allowed.includes(fmt)) {
-    return {
-      ok: false,
-      summary: `不支持的 CAE 导出格式 "${fmt}"（支持 ${allowed.join('/')}）`,
-      state: agentStateSnapshot(getState()),
-    };
-  }
-  if (!baseGeo || !baseGeo.index) {
-    await awaitNextRebuild(15_000);
-  }
-  const out = await handleExportInner(fmt);
-  const sNow = getState();
-  return {
-    ok: out.ok,
-    verifyFail: out.verifyFail,
-    summary: out.summary,
-    state: agentStateSnapshot(sNow),
-    data: { fmt, filename: out.filename ?? `tpms-${sNow.type}-p${sNow.porosity}.${fmt}` },
-  };
-}
-
-function buildAgentTools(): ToolImpl[] {
-  return [
-    { name: 'tpms_list', write: false, exec: () => agentListExec() },
-    { name: 'tpms_estimate', write: false, exec: (args) => agentEstimateExec(args) },
-    { name: 'tpms_mesh', write: true, exec: agentMeshExec },
-    { name: 'tpms_scenario', write: true, exec: agentScenarioExec },
-    { name: 'tpms_design_verify', write: false, exec: agentVerifyExec },
-    { name: 'tpms_pareto', write: false, exec: (args) => agentParetoExec(args) },
-  ];
-}
-
-let caeOverlayGroup: THREE.Group | null = null;
-
-function disposeCaeOverlay(): void {
-  if (!caeOverlayGroup) return;
-  caeOverlayGroup.traverse((obj) => {
-    const anyObj = obj as THREE.Mesh | THREE.LineSegments;
-    if (anyObj.geometry) anyObj.geometry.dispose();
-    if (anyObj.material) {
-      if (Array.isArray(anyObj.material)) anyObj.material.forEach((m) => m.dispose());
-      else anyObj.material.dispose();
-    }
-  });
-  ctx?.scene.remove(caeOverlayGroup);
-  caeOverlayGroup = null;
-}
-
-function parseStlTriangles(buf: Uint8Array, textFallback?: string): Float32Array {
-  const headText = textFallback ?? new TextDecoder('ascii').decode(buf.subarray(0, Math.min(256, buf.length)));
-  if (headText.trimStart().startsWith('solid') && headText.includes('facet')) {
-    const txt = textFallback ?? new TextDecoder('utf-8').decode(buf);
-    const coords: number[] = [];
-    const re = /vertex\s+([+\-0-9.eE]+)\s+([+\-0-9.eE]+)\s+([+\-0-9.eE]+)/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(txt)) !== null) {
-      coords.push(Number(m[1]), Number(m[2]), Number(m[3]));
-    }
-    return new Float32Array(coords);
-  }
-  if (buf.byteLength < 84) return new Float32Array(0);
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const nTri = dv.getUint32(80, true);
-  const safeTri = Math.min(nTri, Math.floor((buf.byteLength - 84) / 50));
-  const out = new Float32Array(safeTri * 9);
-  for (let i = 0; i < safeTri; i++) {
-    const base = 84 + i * 50 + 12;
-    for (let k = 0; k < 9; k++) {
-      out[i * 9 + k] = dv.getFloat32(base + k * 4, true);
-    }
-  }
-  return out;
-}
-
-async function agentOverlayStlExec(args: Record<string, unknown>): Promise<BridgeResult> {
-  if (args.clear === true) {
-    disposeCaeOverlay();
-    if (meshFill && meshFill.material instanceof THREE.MeshPhysicalMaterial) {
-      meshFill.material.opacity = 1;
-      meshFill.material.transparent = false;
-      meshFill.material.needsUpdate = true;
-    }
-    return { ok: true, summary: '已清除 3D 视口 STL 流体域叠加层' };
-  }
-  let rawBytes = new Uint8Array(0);
-  const stlText = typeof args.stlText === 'string' ? args.stlText : undefined;
-  if (typeof args.stlBase64 === 'string' && args.stlBase64.length > 0) {
-    const bin = atob(args.stlBase64);
-    rawBytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) rawBytes[i] = bin.charCodeAt(i);
-  } else if (stlText) {
-    rawBytes = new TextEncoder().encode(stlText);
-  }
-  const positions = parseStlTriangles(rawBytes, stlText);
-  if (positions.length < 9) {
-    return { ok: false, summary: 'STL 叠加解析异常：未包含有效三角面片' };
-  }
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  }
-  const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
-  const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-6);
-  const sc = (2 * Math.PI * DISPLAY_SCALE) / span;
-  for (let i = 0; i < positions.length; i += 3) {
-    positions[i] = (positions[i] - cx) * sc;
-    positions[i + 1] = (positions[i + 1] - cy) * sc;
-    positions[i + 2] = (positions[i + 2] - cz) * sc;
-  }
-
-  disposeCaeOverlay();
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.computeVertexNormals();
-
-  const grp = new THREE.Group();
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: 0x22d3ee,
-    roughness: 0.25,
-    metalness: 0.05,
-    transparent: true,
-    opacity: 0.36,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  grp.add(new THREE.Mesh(geo, mat));
-  const wf = new THREE.LineSegments(
-    new THREE.WireframeGeometry(geo),
-    new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.28 }),
-  );
-  grp.add(wf);
-  ctx?.scene.add(grp);
-  caeOverlayGroup = grp;
-
-  if (meshFill && meshFill.material instanceof THREE.MeshPhysicalMaterial) {
-    meshFill.material.transparent = true;
-    meshFill.material.opacity = 0.22;
-    meshFill.material.needsUpdate = true;
-  }
-
-  const label = typeof args.label === 'string' && args.label ? args.label : 'CFD STL';
-  const nTri = Math.round(positions.length / 9);
-  return {
-    ok: true,
-    summary: `已叠加 3D STL 网格预览：${label}（${nTri.toLocaleString()} 三角面）`,
-    data: { label, triangles: nTri },
-  };
-}
-
-/** 双壳桥（方向 B1）：被嵌入时开桥——harness 壳经桥驱动同一套执行体（同源校验+重活滑动窗 cap 自守） */
-function wireHarnessBridge(): void {
-  if (window.parent === window) return;
-  serveBridge({
-    apply: agentMeshExec,
-    verify: agentVerifyExec,
-    scenario: agentScenarioExec,
-    simulate: agentSimulateExec,
-    'export-cae': agentExportCaeExec,
-    'overlay-stl': agentOverlayStlExec,
-    'get-state': () => {
-      const s = getState();
-      const sizeTxt = s.specimenSizeMm != null ? ` L=${s.specimenSizeMm}mm` : '';
-      return {
-        ok: true,
-        summary: `${s.type} p=${s.porosity}% k=${s.cellSize}${sizeTxt} ${s.structureMode} ${s.containerShape}`,
-        state: agentStateSnapshot(s),
-      };
-    },
-  });
-}
-wireHarnessBridge();
-
-/** Agent 设置 UI（provider/端点/模型/Key）+ 运行秒表/停止 */
-function wireAgentCfgUi(): void {
-  const providerSel = document.getElementById('nl-provider') as HTMLSelectElement | null;
-  const cfgBtn = document.getElementById('nl-cfg-btn');
-  const cfgRow = document.getElementById('nl-cfgrow');
-  const baseurlEl = document.getElementById('nl-baseurl') as HTMLInputElement | null;
-  const modelEl = document.getElementById('nl-model') as HTMLInputElement | null;
-  const keyEl = document.getElementById('nl-key-input') as HTMLInputElement | null;
-  const rememberEl = document.getElementById('nl-key-remember') as HTMLInputElement | null;
-  const saveBtn = document.getElementById('nl-cfg-save');
-  if (!providerSel) return;
-  const cfg0 = loadAgentCfg();
-  providerSel.value = cfg0.kind;
-  if (baseurlEl && cfg0.baseUrl) baseurlEl.value = cfg0.baseUrl;
-  if (modelEl && cfg0.model) modelEl.value = cfg0.model;
-  if (rememberEl) rememberEl.checked = cfg0.rememberKey;
-  const endpointHint = () => {
-    if (!baseurlEl || !modelEl) return;
-    const kind = providerSel.value as AgentCfg['kind'];
-    if (kind === 'rules') { baseurlEl.placeholder = '—（本地规则模式）'; modelEl.placeholder = '—'; return; }
-    const k = kind === 'openai' ? 'openai' : 'ollama';
-    baseurlEl.placeholder = `Base URL（默认 ${DEFAULT_ENDPOINTS[k]}）`;
-    modelEl.placeholder = `模型（默认 ${DEFAULT_MODELS[k]}）`;
-  };
-  endpointHint();
-  providerSel.addEventListener('change', () => { endpointHint(); saveAgentCfg({ ...loadAgentCfg(), kind: providerSel.value as AgentCfg['kind'] }); });
-  cfgBtn?.addEventListener('click', () => { if (cfgRow) cfgRow.style.display = cfgRow.style.display === 'none' ? 'flex' : 'none'; });
-  saveBtn?.addEventListener('click', () => {
-    const kind = providerSel.value as AgentCfg['kind'];
-    const cfg: AgentCfg = {
-      kind,
-      baseUrl: baseurlEl?.value.trim() || undefined,
-      model: modelEl?.value.trim() || undefined,
-      rememberKey: rememberEl?.checked ?? false,
-    };
-    saveAgentCfg(cfg);
-    if (keyEl) setByoKey(keyEl.value.trim(), cfg.rememberKey);
-    nlAppend('助手：Agent 设置已保存（Key 仅存本浏览器，不进分享链接/导出件；勾选「记住」=localStorage 持久存于本站源，取消勾选再保存即清除持久副本）');
-  });
-}
-
-/** LLM Agent 异步运行（含秒表/停止/错误回退规则版） */
-async function runAgentUi(text: string, cfg: AgentCfg): Promise<void> {
-  const stat = document.getElementById('nl-run-stat');
-  const stopBtn = document.getElementById('nl-stop');
-  let stopped = false;
-  let elapsed = 0;
-  const timer = window.setInterval(() => {
-    elapsed++;
-    if (stat) stat.textContent = `${elapsed}s`;
-  }, 1000);
-  const cleanup = () => {
-    window.clearInterval(timer);
-    if (stat) stat.textContent = '';
-    if (stopBtn) stopBtn.style.display = 'none';
-  };
-  const fallbackRules = (why: string) => {
-    nlAppend('助手：' + why + '——已回退本地规则解析本次指令');
-    const input = document.getElementById('nl-input') as HTMLInputElement | null;
-    if (input) { input.value = text; applyNLIntent(parseNL(text)); input.value = ''; }
-  };
-  const onStop = () => { stopped = true; };
-  stopBtn?.addEventListener('click', onStop, { once: true });
-  if (stopBtn) stopBtn.style.display = '';
-  try {
-    const provider = createBrowserProvider(cfg, getByoKey());
-    await runAgent(text, {
-      complete: (m, t) => provider.complete(m as never, t as never),
-      toolImpls: new Map(buildAgentTools().map((t) => [t.name, t])),
-      repairExec: async (patches) => {
-        // M4 修复补丁 → 与 tpms_mesh 同映射的确定性应用（REPAIR patches.porosity=0-1 小数口径，
-        // agentClampPorosity 双口径兼容）
-        const meshTool = buildAgentTools().find((t) => t.name === 'tpms_mesh')!;
-        return meshTool.exec(patches);
-      },
-      onEvent: (e) => {
-        if (e.type === 'round') nlAppend(`…推理中（第 ${e.round} 轮${e.repairMode ? ' · 修复菜单' : ''}）`);
-        else if (e.type === 'tool-start') nlAppend(`→ ${e.name} ${e.digest}`);
-        else if (e.type === 'repair-applied') nlAppend(`✎ 有界修复已应用：${JSON.stringify(e.patches)} — ${e.reason}`);
-        else if (e.type === 'tool-end') nlAppend(`${e.result.ok ? '✓' : '✗'} ${e.name}: ${e.result.summary.slice(0, 300)}`);
-        else if (e.type === 'rejected') fallbackRules(`指令被契约拦截器拒绝（${e.errors.slice(0, 2).join('；')}）`);
-        else if (e.type === 'budget-stop') nlAppend(`助手：本次指令算力预算熔断（Σ=${e.used}/${e.limit}，E5 联合预算）——请减小周期数或分步下达`);
-        else if (e.type === 'stopped') nlAppend('助手：已手动停止');
-      },
-      isStopped: () => stopped,
-    });
-  } catch (e) {
-    if (e instanceof BrowserLlmError) {
-      const hint = e.code === 'ERR_CORS_OR_NETWORK'
-        ? `端点不可达/CORS 拦截（${e.message}）——智谱开放平台为自域白名单不支持浏览器直连，可用 DeepSeek/OpenRouter 或本地 Ollama`
-        : e.message;
-      fallbackRules(`LLM 通道错误 [${e.code}] ${hint}`);
-    } else {
-      fallbackRules(`Agent 异常：${e instanceof Error ? e.message : String(e)}`);
-    }
-  } finally {
-    cleanup();
-    stopBtn?.removeEventListener('click', onStop);
-  }
-}
-
-/** send 路径决策：无 key/规则模式 → 原同步路径（零回归基线）；否则 Agent 异步 */
-function nlSendDecided(input: HTMLInputElement): void {
-  const text = input.value;
-  if (!text.trim()) return;
-  const cfg = loadAgentCfg();
-  const needKey = cfg.kind === 'openai';
-  if (cfg.kind === 'rules' || (needKey && !getByoKey())) {
-    if (needKey && !getByoKey()) nlAppend('助手：未配置 API Key（设置里填写），本次走本地规则解析');
-    applyNLIntent(parseNL(text));   // 原路径：内部自带「你：」回显
-    input.value = '';
-    return;
-  }
-  nlAppend('你：' + text);
-  input.value = '';
-  void runAgentUi(text, cfg);
-}
-
-function wireNLChat(): void {
-  const fab = document.getElementById('nl-fab');
-  const panel = document.getElementById('nl-panel');
-  const input = document.getElementById('nl-input') as HTMLInputElement | null;
-  const log = document.getElementById('nl-log');
-  const send = () => {
-    if (!input || !input.value.trim()) return;
-    nlSendDecided(input);
-  };
-  document.getElementById('nl-clear')?.addEventListener('click', () => {
-    if (log) log.textContent = '';
-    try { sessionStorage.removeItem('tpms.nl.log'); } catch { /* 忽略 */ }
-  });
-  fab?.addEventListener('click', () => { if (panel) panel.style.display = panel.style.display === 'none' ? 'flex' : 'none'; });
-  document.getElementById('nl-send')?.addEventListener('click', send);
-  // 批次三 §3：NL 抽屉 45↔85vh 展开切换（移动端 ≤980px；桌面按钮隐藏不影响浮动面板）
-  document.getElementById('nl-expand')?.addEventListener('click', () => {
-    document.getElementById('nl-panel')?.classList.toggle('nl-expanded');
-  });
-  input?.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  try { const saved = sessionStorage.getItem('tpms.nl.log'); if (saved && log) log.innerHTML = saved; } catch { /* 忽略 */ }
-  document.querySelectorAll('.nl-chip').forEach((chip) => {
-    if (chip.id === 'nl-clear') return;
-    chip.addEventListener('click', () => {
-      if (input) input.value = (chip as HTMLElement).dataset.q ?? '';
-      send();
-    });
-  });
-}
-wireNLChat();
-wireAgentCfgUi();
 
 // ── 【v7.1 UI】移动端底部抽屉开关（存量缺口：handle 无任何接线，sheet 永远无法展开）──
 {
@@ -4183,7 +2486,7 @@ function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
     scheduleMicroPhysics(250);
     updateFormulaDisplay(s.type, s.weights, cached.isoUsed);
     updateTips(s.type, s.porosity, s.thickness, cached.porosityEstimate);
-    if (nlRebuildPending) { nlAppend('助手：几何重建完成 ✓'); nlRebuildPending = false; }
+    if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
     runPendingNLExport();
     return { fromCache: true };
   }
@@ -4349,12 +2652,6 @@ function fieldAvailable(s: AppState): boolean {
   return s.hybrid.enabled || s.structureMode === 'gradient_shell';
 }
 
-/** UI 选择到 Worker 参数的有效着色模式（非法选择优雅回退，不静默丢色彩语义） */
-function effectiveColoring(s: AppState): ColoringMode {
-  if (s.coloring === 'field' && !fieldAvailable(s)) return 'elevation';
-  if (s.coloring === 'stress_vm' && s.stress.preset === 'none') return 'elevation';
-  return s.coloring;
-}
 
 // ── 几何应用 ─────────────────────────────────────────────
 function applyGeometry(
@@ -4416,14 +2713,15 @@ function applyGeometry(
     tmpGeo.dispose();
   }
 
-  baseGeo = new THREE.BufferGeometry();
-  baseGeo.setAttribute('position', new THREE.Float32BufferAttribute(renderPositions, 3));
-  baseGeo.setAttribute('normal', new THREE.Float32BufferAttribute(renderNormals, 3));
+  const bg = new THREE.BufferGeometry();
+  bg.setAttribute('position', new THREE.Float32BufferAttribute(renderPositions, 3));
+  bg.setAttribute('normal', new THREE.Float32BufferAttribute(renderNormals, 3));
   if (cols) {
-    baseGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    bg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   }
-  baseGeo.setIndex(new THREE.BufferAttribute(indices, 1));
-  baseGeo.computeBoundingSphere();
+  bg.setIndex(new THREE.BufferAttribute(indices, 1));
+  bg.computeBoundingSphere();
+  setBaseGeo(bg);
 
   const mat = getMaterial(s0.material, s0.model);
   // 顶点色开关打在共享材质上：color attribute 缺失时必须关掉，
@@ -4436,7 +2734,7 @@ function applyGeometry(
 
   if (s.model === 'strut') {
     // 线框模式
-    const edges = new THREE.EdgesGeometry(baseGeo, 15);
+    const edges = new THREE.EdgesGeometry(bg, 15);
     meshStrut = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
       color: 0xffffff,
       transparent: true,
@@ -4449,7 +2747,7 @@ function applyGeometry(
     if (meshFill) { ctx.scene.remove(meshFill); meshFill = null; }
   } else {
     // surface / solid 模式
-    meshFill = new THREE.Mesh(baseGeo, mat);
+    meshFill = new THREE.Mesh(bg, mat);
     meshFill.scale.set(DISPLAY_SCALE, DISPLAY_SCALE, DISPLAY_SCALE);
     meshFill.castShadow = true;
     meshFill.receiveShadow = true;
@@ -4601,7 +2899,7 @@ function onWorkerResult(res: WorkerResponse): void {
 
   // 应用几何
   applyGeometry(res.positions, res.normals, res.indices, res.vertCount, res.triCount, res.colors ?? null);
-  if (nlRebuildPending) { nlAppend('助手：几何重建完成 ✓'); nlRebuildPending = false; }
+  if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
   runPendingNLExport();
 
   // 缓存结果：Worker 已 transfer 独占，直接存引用（不再 new 拷一份）。
@@ -4936,7 +3234,7 @@ function disposeGeometry(): void {
     baseGeo.deleteAttribute('position');
     baseGeo.deleteAttribute('normal');
     baseGeo.dispose();
-    baseGeo = null;
+    setBaseGeo(null);
   }
   if (bboxAnnotation) {
     bboxAnnotation.clear();
@@ -5021,6 +3319,26 @@ function updateStats(): void {
   if (anisoEl && lastPhysicsMetrics) {
     anisoEl.textContent = lastPhysicsMetrics.anisotropy.toFixed(2);
     anisoEl.title = '各向异性系数 (E_max/E_min)。Gibson-Ashby 模型为各向同性近似，实际值可能因方向而异。';
+  }
+  refreshCalibrationBand();
+}
+
+/** M2：高保真标定对照带 / 解析外推域诚实披露（core/calibrated-benchmarks 单源） */
+function refreshCalibrationBand(): void {
+  const s = getState();
+  const eps = s.porosity / 100;
+  const nb = matchExplNeighborhood(s.type, eps, s.cellSize);
+  const text = nb && nb.inBand
+    ? formatExplBand(nb) + '\n' + formatFluidBand()
+    : formatExtrapolation(s.type, eps, s.cellSize) + '\n' + formatFluidBand();
+  for (const id of ['cal-band', 'cal-band-pareto', 'cal-band-expfit']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.textContent = text;
+      const inBand = nb != null && nb.inBand;
+      el.style.borderColor = inBand ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.30)';
+      el.style.background = inBand ? 'rgba(16,185,129,0.06)' : 'rgba(245,158,11,0.05)';
+    }
   }
 }
 
@@ -5501,7 +3819,7 @@ document.getElementById('btn-export')?.addEventListener('click', (e) => {
   });
 
   document.getElementById('btn-sweep')?.addEventListener('click', runSweep);
-  document.getElementById('sweep-cancel')?.addEventListener('click', () => { sweepAbort = true; });
+  document.getElementById('sweep-cancel')?.addEventListener('click', () => { abortSweep(); });
 
   // 对比视图
   document.getElementById('btn-compare')?.addEventListener('click', toggleCompare);
@@ -6390,821 +4708,3 @@ function refreshWeightsUI(): void {
   );
 }
 
-// ── 参数扫描 ─────────────────────────────────────────────
-/** 参数扫描：自动生成一系列孔隙率的截图 */
-let sweepAbort = false;
-
-async function runSweep(): Promise<void> {
-  const initialState = getState();
-  const overlay = document.getElementById('sweep-overlay')!;
-  const bar = document.getElementById('sweep-bar')!;
-  const status = document.getElementById('sweep-status')!;
-  const preview = document.getElementById('sweep-preview')!;
-
-  overlay.style.display = 'flex';
-  preview.innerHTML = '';
-  bar.style.width = '0%';
-  sweepAbort = false;
-
-  const startPorosity = 50;
-  const endPorosity = 90;
-  const step = 5;
-  const frames: string[] = [];
-  const configs: unknown[] = [];
-  const frameRows: Array<{
-    frame: number;
-    porosity: number;
-    type: AppState['type'];
-    cellSize: number;
-    thickness: number;
-    structureMode: AppState['structureMode'];
-    containerShape: AppState['containerShape'];
-    material: AppState['material'];
-  }> = [];
-  let sweepError: string | null = null;
-
-  try {
-    for (let p = startPorosity; p <= endPorosity && !sweepAbort; p += step) {
-      const progress = ((p - startPorosity) / (endPorosity - startPorosity)) * 100;
-      bar.style.width = `${progress}%`;
-      status.textContent = `孔隙率 ${p}% (${Math.round(progress)}%)`;
-
-      // 更新状态并重建（直接调 rebuild 绕过 150ms 防抖）。
-      // 等待与本次请求绑定的 Promise，Worker 错误、被新请求淘汰或超时
-      // 都会结束等待并走统一的中止/恢复路径。
-      setState({ porosity: p });
-      syncUI(getState());
-      if (rebuildTimer) clearTimeout(rebuildTimer);
-      const outcome = rebuild(false, true);
-      if (!outcome.fromCache) {
-        if (!outcome.completion) throw new Error('扫描构建请求未创建');
-        await outcome.completion;
-      }
-
-      const frameState = getState();
-
-      // 延迟一帧确保渲染完成
-      await new Promise(r => setTimeout(r, 200));
-
-      // 截取 canvas
-      ctx.composer.render();
-      const canvas = ctx.renderer.domElement;
-      const dataUrl = canvas.toDataURL('image/png');
-      frames.push(dataUrl);
-
-      // 生成参数配置（收集到数组，循环结束后合并为单个 JSON 下载，
-      // 避免逐帧连发自动下载触发浏览器多文件下载拦截）
-      const config = {
-        frame: (p - startPorosity) / step,
-        porosity: p,
-        totalFrames: Math.floor((endPorosity - startPorosity) / step) + 1,
-        parameters: {
-          type: frameState.type,
-          cellSize: frameState.cellSize,
-          thickness: frameState.thickness,
-          weights: [...frameState.weights],
-          structureMode: frameState.structureMode,
-          containerShape: frameState.containerShape,
-          material: frameState.material,
-          gradientDir: frameState.gradientDir,
-        },
-        generatedAt: new Date().toISOString(),
-        platform: 'TPMS Explorer v1.3.0',
-      };
-      configs.push(config);
-      frameRows.push({
-        frame: (p - startPorosity) / step,
-        porosity: p,
-        type: frameState.type,
-        cellSize: frameState.cellSize,
-        thickness: frameState.thickness,
-        structureMode: frameState.structureMode,
-        containerShape: frameState.containerShape,
-        material: frameState.material,
-      });
-
-      // 添加缩略图
-      const img = document.createElement('img');
-      img.src = dataUrl;
-      preview.appendChild(img);
-    }
-  } catch (err) {
-    sweepError = err instanceof Error ? err.message : String(err);
-    sweepAbort = true;
-  }
-
-  if (!sweepAbort && !sweepError) {
-    status.textContent = '扫描完成，正在下载…';
-    bar.style.width = '100%';
-
-    // 逐帧下载 PNG（250ms 间隔，降低浏览器连发下载拦截概率）
-    for (let i = 0; i < frames.length; i++) {
-      const a = document.createElement('a');
-      a.href = frames[i];
-      a.download = `tpms_sweep_p${startPorosity + i * step}%.png`;
-      a.click();
-      await new Promise(r => setTimeout(r, 250));
-    }
-
-    // 全部帧参数合并为单个 JSON
-    downloadBlob(new Blob([JSON.stringify(configs, null, 2)], { type: 'application/json' }), 'tpms_sweep_configs.json');
-
-    // 导出汇总 CSV
-    let csv = 'frame,porosity,type,cellSize,thickness,structureMode,container,material\n';
-    for (const row of frameRows) {
-      csv += `${row.frame},${row.porosity},${row.type},${row.cellSize},${row.thickness},${row.structureMode},${row.containerShape},${row.material}\n`;
-    }
-    downloadBlob(new Blob([csv], { type: 'text/csv' }), 'tpms_sweep_summary.csv');
-
-    status.textContent = `已完成！共 ${frames.length} 帧`;
-    setTimeout(() => { overlay.style.display = 'none'; }, 2000);
-  } else {
-    status.textContent = sweepError ? `扫描中止：${sweepError}` : '已取消';
-    if (sweepError) flashToast(`参数扫描失败：${sweepError}`);
-    setTimeout(() => { overlay.style.display = 'none'; }, 1000);
-  }
-
-  // 恢复原始孔隙率（程序行为，不进 undo 历史）
-  setState({ porosity: initialState.porosity });
-  syncUI(getState());
-  scheduleRebuild(false, true);
-}
-
-// ── 导出级 HD 几何确保（导出中心与配图模式共享）─────────────────
-/**
- * 屏幕几何若非导出级（拖动滑块后 HD 升级未完成 / 参数已变），同步重建高清，
- * 返回 false 表示构建失败（已 toast）。配图模式与导出中心共用——两入口产物
- * 必须同为 HD 口径（figure 无 HD 锁曾致配图基于 preview 网格，2026-08-26 登记）。
- */
-/** 导出级几何确保：HD 档重建（与配图模式共享锁）。
- *  overrideR：水密级升档重试（2026-10-24 审查 #7 连带）——hdResolution 显示档（19+k·14）
- *  对 gyroid/diamond 系统性不足以产水密网格（CLI 矩阵：gyroid 需 ~21+ 格/周期），导出
- *  门审计失败后以 CLI 验证过的 32 格/周期档重建再判；不传保持原显示档行为。 */
-async function ensureExportGradeGeometry(s: AppState, overrideR?: number): Promise<boolean> {
-  if (!baseGeo || !baseGeo.index) {
-    flashToast('请先生成有效曲面再导出');
-    return false;
-  }
-  // 拖动滑块后 0~350ms 内 HD 升级尚未完成，此时导出会拿到 preview(R=28) 网格——
-  // 同步在主线程重建高清（一次性几百 ms），保证导出物与屏幕最终形态一致
-  const hdR = overrideR ?? hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
-  const levelsetOverrideValid = levelsetOverrideStateKey === geometryStateKey(s);
-  const pendingRebuild = rebuildTimer !== null || hdUpgradeTimer !== null || activeBuild !== null;
-  const expectedHdKey = buildRequestKey(s, hdR);
-  // Resolution alone is insufficient: a freshly changed type/porosity can
-  // still have an older geometry at the same resolution.  A valid level-set
-  // override is the one intentional exception (it is a user-applied result).
-  if (!levelsetOverrideValid && (lastBuildResolution < hdR
-    || lastAppliedGeometryKey !== expectedHdKey
-    || pendingRebuild)) {
-    // 导出路径会在当前调用栈内直接完成高清构建。使尚未完成的 Worker
-    // 或 WebGPU 预计算失效，避免它们在本次导出后以旧分辨率覆盖屏幕。
-    if (rebuildTimer) {
-      clearTimeout(rebuildTimer);
-      rebuildTimer = null;
-    }
-    if (hdUpgradeTimer) {
-      clearTimeout(hdUpgradeTimer);
-      hdUpgradeTimer = null;
-    }
-    // B+ 专项：导出所需 SDF 档未缓存时异步预热（流式进度经 meshcont-status 展示），
-    // 就绪后继续同步导出链——此前该路径主线程同步算 SDF 是导出冻结源
-    if (meshCont && !meshCont.sdfCache.has(hdR + 1)) {
-      try { await meshSdfEnsure(hdR); } catch (e) {
-        flashToast('失败：' + (e instanceof Error ? e.message : String(e)));
-        return false;
-      }
-    }
-    bridge.invalidate();
-    activeBuild = null;
-    buildGeneration++;
-    gpuSeq++;
-    let res: WorkerResponse;
-    // 与主重建/导出中心同一 exact 口径——HD 同步重建若走 legacy 二分，
-    // 导出 STL 会与屏幕 exact 帧 iso 不一致。
-    // 【批十一 P1】iso/targetPorosity/isoGrad 三元组 resolveBuildTrio 单源——此前经
-    // resolveExportPorosity 二分回退丢 isoGrad（渐变设计导出级重建变均匀几何且返回成功）。
-    const expTrio = resolveBuildTrio(s);
-    try {
-      res = buildSurface({
-        type: s.type, iso: expTrio.iso, periods: s.cellSize, resolution: hdR,
-        targetPorosity: expTrio.targetPorosity as number, weights: s.weights, structureMode: s.structureMode,
-        containerShape: s.containerShape, thickness: s.thickness, gradientDir: s.gradientDir,
-        hybrid: s.hybrid, customFormula: s.customFormula, preview: false,
-        endplateMm: meshCont ? 0 : s.endplateMm,
-        mmPerWc: effMm(s), // 批六：导出级同步重建与主重建同因子——漏注入会让导出后的指标面板被 legacy 因子覆写
-        isoGrad: expTrio.isoGrad,
-        ...(meshCont ? meshContParams(hdR) : {}), // 红队 A C-3：导出重建路径漏注入——竞态下屏幕 torus 保形、导出 cube 裁剪
-        coloring: effectiveColoring(s),
-        stress: s.stress,
-        hierarchical: s.hierarchical,
-        neural: s.neural,
-      });
-    } catch (err) {
-      onWorkerError(err instanceof Error ? err.message : String(err));
-      return false;
-    }
-    if (res.type !== 'result' || !res.positions || !res.normals || !res.indices
-      || !Number.isFinite(res.vertCount) || res.vertCount <= 0
-      || !Number.isFinite(res.triCount) || res.triCount <= 0) {
-      onWorkerError(res.error || '高清构建结果为空网格');
-      return false;
-    }
-
-    // Keep metadata in lockstep with the geometry. applyGeometry() refreshes
-    // the statistics panel synchronously, so these assignments must precede it.
-    lastBuildResolution = hdR;
-    lastIsoUsed = res.isoUsed ?? lastIsoUsed;
-    lastAppliedGeometryKey = expectedHdKey;
-    if (expTrio.targetPorosity === undefined && !s.isoGrad.enabled && res.isoUsed != null && Number.isFinite(res.isoUsed)) {
-      lastExactIso = { iso: res.isoUsed, stateSig: geometryStateKey(s) };
-    }
-    levelsetOverrideStateKey = null;
-    lastPorosityEstimate = res.porosityEstimate;
-    lastMeshSolidFraction = res.meshSolidFraction ?? null;
-    // 红队 V-3a：混叠公式的非流形边占比过高时给出采样定理警示。
-    {
-      const nmRatio = res.nmEdgeCount != null && res.triCount > 0 ? res.nmEdgeCount / (res.triCount * 3) : 0;
-      if (nmRatio > 0.02 && !nmWarned) {
-        nmWarned = true;
-        flashToast('提示：公式变化太快，超出网格采样能力，导出质量会下降。建议降低公式里的频率（如 x*40 改成 x*20），或提高分辨率');
-      } else if (nmRatio <= 0.02) {
-        nmWarned = false;
-      }
-    }
-    if (res.surfaceArea != null && res.envelopeVolume != null) {
-      lastPhysicsMetrics = computePhysicsMetrics(
-        s.type, res.porosityEstimate, res.surfaceArea, res.envelopeVolume,
-        s.material, s.structureMode,
-      );
-    } else {
-      lastPhysicsMetrics = null;
-    }
-    applyGeometry(res.positions, res.normals, res.indices, res.vertCount, res.triCount, res.colors ?? null);
-    if (s.slice < 100) schedulePercolation(80);
-    scheduleMicroPhysics(250);
-    updateFormulaDisplay(s.type, s.weights, res.isoUsed ?? 0);
-    updateTips(s.type, s.porosity, s.thickness, res.porosityEstimate ?? null);
-
-    geoCacheSet(cacheKey(s, hdR) + meshContTag(), {
-      positions: res.positions,
-      normals: res.normals,
-      indices: res.indices,
-      vertCount: res.vertCount,
-      faceCount: res.triCount,
-      porosityEstimate: res.porosityEstimate,
-      meshSolidFraction: res.meshSolidFraction ?? null,
-      isoUsed: res.isoUsed,
-      surfaceArea: res.surfaceArea,
-      envelopeVolume: res.envelopeVolume,
-    });
-    requestRender();
-  }
-  return true;
-}
-
-// ── 论文配图模式 ─────────────────────────────────────────────
-async function enterFigureMode(): Promise<void> {
-  // 红队 A F4 防重入：await 间隙（SDF 预热可达数秒）二次点击会并发两份下载且 saved 捕获错误相机
-  const figBtn = document.getElementById('btn-figure') as HTMLButtonElement | null;
-  if (figBtn?.disabled) return;
-  if (figBtn) figBtn.disabled = true;
-  const s = getState();
-  // 配图先确保导出级 HD 几何（与导出中心共享锁）：截屏走渲染结果，
-  // 拖动后 preview 窗口期内进入配图曾产出低清配图与 sidecar
-  if (!(await ensureExportGradeGeometry(s))) { if (figBtn) figBtn.disabled = false; return; }
-  const saved = {
-    autoRotate: ctx.controls.autoRotate,
-    camPos: ctx.camera.position.clone(),
-    target: ctx.controls.target.clone(),
-    fov: ctx.camera.fov,
-    pixelRatio: ctx.renderer.getPixelRatio(),
-    cssW: ctx.renderer.domElement.clientWidth,
-    cssH: ctx.renderer.domElement.clientHeight,
-  };
-  // 论文配图 2x 提分（对齐单文件版）：半屏窗口下普通 DPR 导出的 PNG 达不到期刊 300dpi 要求
-  ctx.renderer.setPixelRatio(Math.min(saved.pixelRatio * 2, 3));
-  ctx.renderer.setSize(saved.cssW, saved.cssH, false);
-  ctx.composer.setSize(saved.cssW, saved.cssH);
-
-  // 隐藏 UI
-  document.body.classList.add('figure-mode');
-  ctx.controls.autoRotate = false;
-  ctx.camera.position.set(0.3, 4.5, 0.3);
-  ctx.controls.target.set(0, 0, 0);
-  ctx.camera.fov = 32;
-  ctx.camera.updateProjectionMatrix();
-  ctx.controls.update();
-
-  // 显示水印
-  const wm = document.getElementById('figure-watermark');
-  if (wm) {
-    wm.innerHTML = `TPMS Explorer · <b>${s.type}</b> · target ${s.porosity}% · ${s.structureMode}`;
-    wm.classList.add('show');
-  }
-
-  setTimeout(async () => {
-    ctx.composer.render();
-    // 导出 PNG
-    const a = document.createElement('a');
-    a.href = ctx.renderer.domElement.toDataURL('image/png');
-    a.download = `tpms-figure-${s.type}-p${s.porosity}-c${s.cellSize}-${Date.now()}.png`;
-    a.click();
-
-    // 导出 JSON sidecar
-    const pos = baseGeo?.attributes.position?.array as Float32Array | undefined;
-    const meshHash = pos ? hashArray(pos) : 'nogeo';
-    const expFig = await loadExport();
-    const json = expFig.generateJSONSidecar(s, lastPhysicsMetrics, meshHash, { resolution: lastBuildResolution, isoUsed: lastIsoUsed }, buildShareURL());
-    downloadBlob(new Blob([json], { type: 'application/json' }), `tpms-figure-${s.type}-p${s.porosity}-${Date.now()}.json`);
-
-    // 恢复
-    setTimeout(() => {
-      document.body.classList.remove('figure-mode');
-      wm?.classList.remove('show');
-      ctx.controls.autoRotate = saved.autoRotate;
-      ctx.camera.position.copy(saved.camPos);
-      ctx.controls.target.copy(saved.target);
-      ctx.camera.fov = saved.fov;
-      ctx.camera.updateProjectionMatrix();
-      ctx.controls.update();
-      ctx.renderer.setPixelRatio(saved.pixelRatio);
-      ctx.renderer.setSize(saved.cssW, saved.cssH, false);
-      ctx.composer.setSize(saved.cssW, saved.cssH);
-      if (figBtn) figBtn.disabled = false;
-    }, 300);
-  }, 400);
-}
-
-// ── 导出中心 ─────────────────────────────────────────────
-/** 导出侧孔隙率口径与主重建 exact 路径对齐（INP/RVE 体素 vs STL 网格同参数一致） */
-function resolveBuildTrio(s: AppState): { iso: number; targetPorosity: number | undefined; isoGrad: import('./core/iso-grad').IsoGradSpec | undefined } {
-  // C1 渐变等值场：密度语义由场内 z 偏置承载（makeZGrad），全局目标孔隙率二分必须停用
-  //（surface-nets 互斥守卫）；iso=baseIso 基准——主重建原语，HD 升档/导出级重建共用本单源。
-  if (s.isoGrad.enabled) {
-    return { iso: baseIso(s), targetPorosity: undefined, isoGrad: makeZGrad(s.isoGrad.hard, s.isoGrad.soft, s.isoGrad.band) };
-  }
-  const r = resolveExportPorosity(s);
-  return { iso: r.iso, targetPorosity: r.targetPorosity, isoGrad: undefined };
-}
-
-/**
- * 体素口径不支持清单（批十一 P1，制造检查与 INP/polyMesh 共用单源）：体素模型为
- * 基础均匀多孔段语义（VoxelModelParams 无端板覆写/混合/渐变场/分形/神经场自由度），
- * 这些配置开启时静默体素化=检查或导出的几何不对应交付设计——调用方 fail-closed。
- */
-function voxelUnsupportedReasons(s: AppState): string[] {
-  const r: string[] = [];
-  if (meshCont) r.push('外部 STL 容器');
-  if (s.hybrid.enabled) r.push('多相混合');
-  if (s.isoGrad.enabled) r.push('渐变等值场');
-  if (s.endplateMm > 0) r.push('加载端板');
-  if (s.structureMode === 'gradient_shell') r.push('梯度双壳');
-  if (s.hierarchical.enabled) r.push('多级分形');
-  if (s.neural.enabled) r.push('隐式神经场');
-  if (s.manifold.kind !== 'identity') r.push('非欧映射');
-  return r;
-}
-function resolveExportPorosity(s: AppState): { iso: number; targetPorosity: number | undefined } {
-  const exactCapable =
-    s.structureMode === 'solid_network'
-    && !s.isoGrad.enabled
-    && !s.hybrid.enabled
-    && !s.neural.enabled
-    && !s.hierarchical.enabled
-    && (s.stress?.preset === undefined || s.stress.preset === 'none')
-    && s.type !== 'custom'
-    && !meshCont;
-  if (exactCapable) {
-    // 优先复用同状态最后一次 exact 完成 iso（含割线）——与屏幕一致
-    const sig = geometryStateKey(s);
-    if (lastExactIso && lastExactIso.stateSig === sig) {
-      return { iso: lastExactIso.iso, targetPorosity: undefined };
-    }
-    try {
-      const f = getTpmsFunction(s.type, s.customFormula || undefined);
-      const { iso } = solveIsoAnalytic(f as (x: number, y: number, z: number, w: number[] | readonly number[]) => number, s.porosity / 100, s.weights, undefined, `ui:${s.type}:${s.customFormula || ''}`);
-      return { iso, targetPorosity: undefined };
-    } catch { /* fall through */ }
-  }
-  return { iso: baseIso(s), targetPorosity: s.porosity / 100 };
-}
-
-/** 设计文件对象构造（审查 #8：导出「设计文件」与「交付包」共用同一真源） */
-function buildDesignFile(s: AppState): Record<string, unknown> {
-  return {
-    format: 'tpms-design/1.0',
-    platform: 'TPMS Explorer v1.3.0',
-    savedAt: new Date().toISOString(),
-    shareUrl: buildShareURL(),
-    formula: s.customFormula,
-    state: s,
-    notCaptured: [
-      ...(meshCont ? ['customContainerStl：自定义容器 STL 原文件不在设计文件内——导入后需重新上传容器'] : []),
-      'radialGradPanel / regionPanel：径向梯度与分区面板属一次性管线设计，参数不进入 AppState/本文件（其导出走面板自身 STL 出口）',
-    ],
-    importHint: '工程版工具栏「导入设计」按钮选择本文件；或直接打开 shareUrl',
-  };
-}
-
-/** 统一导出分发：根据格式调用对应导出器 */
-async function handleExport(fmt: string | null): Promise<void> {
-  if (!fmt) return;
-  await handleExportInner(fmt);
-}
-
-async function handleExportInner(fmt: string): Promise<{ ok: boolean; verifyFail?: boolean; filename?: string; summary: string }> {
-  const s = getState();
-  const base = `tpms-${s.type}-p${s.porosity}-${s.structureMode}`;
-  let exportedFile = `${base}.${fmt}`;
-  const needGeo = fmt === 'stl' || fmt === 'vtk' || fmt === 'cfdstl' || fmt === 'glb' || fmt === '3mf' || fmt === 'gcode' || fmt === 'pkg';
-  // 导出级 HD 确保提取为 ensureExportGradeGeometry（与配图模式共享锁，2026-09-15）
-  if (needGeo && !(await ensureExportGradeGeometry(s))) {
-    return { ok: false, summary: '导出失败：高清几何尚未就绪' };
-  }
-  // 网格交付门（2026-10-24 实用性审查 #7：网页与 CLI 同一口径）：三角网格导出前独立审计
-  // 三硬指标——任一非零即硬拒（与 CLI mesh 水密门一致），不触发下载。此前网页仅查
-  // "结果非空"+构建期一次性非流形 toast，非流形网格仍可进入 STL/3MF 导出交付。
-  // 升档重试：显示档（19+k·14）对 gyroid/diamond 系统性不足以产水密网格（gyroid 需
-  // ~21+ 格/周期，R64 过/R61 拒——CLI 矩阵实证），失败先按 CLI 验证过的 32 格/周期档
-  // 重建再审（min 128 = BufferPool 上界）；128 帽内仍非水密（如 diamond k5、fcks 薄壁
-  // 自触族）= 该设计在可达分辨率下结构性不可产，如实拒并报最终数值。
-  if (needGeo) {
-    const hdRDisp = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
-    let a7 = auditMeshIndices(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array);
-    const bad = (x: { openEdges: number; nonManifoldEdges: number; degenTris: number }) =>
-      x.openEdges !== 0 || x.nonManifoldEdges !== 0 || x.degenTris !== 0;
-    if (bad(a7)) {
-      const escR = Math.min(RES_CAP_HD, Math.max(hdRDisp, s.cellSize * EXPORT_ESCALATE_PER_PERIOD));
-      if (escR > hdRDisp && await ensureExportGradeGeometry(s, escR)) {
-        a7 = auditMeshIndices(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array);
-      }
-    }
-    if (bad(a7)) {
-      const msg = `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产。可换族/降单元密度，或经 CLI mesh --resolution 96+ 导出；自定义公式可降低频率`;
-      // 拦截三段式卡片（批次二 · Gemini §2 设计落地）：原因绯红→推荐琥珀→行动段；持久可行动（toast TTL 1.5s 对长拦截消息不可靠）
-      // 推荐文案由 export-gate-matrix.json 实测矩阵与 RES_CAP_HD 程序化派生（队列第 4 项收口）；
-      // k6_tolerance_table 与 UI 周期域 1-5 不相交（滑块/NL 钳制/schema 均 ≤5）不入运行时——2026-11-21 重估定案
-      const recs = buildExportBlockRecommendations({
-        type: s.type,
-        cellSize: s.cellSize,
-        labelOf: (t) => LABEL[t] ?? t,
-      });
-      const canStep = s.cellSize > 1;
-      showBlockCard({
-        title: '导出已拦截',
-        reason: `网格未通过水密审计——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产`,
-        metrics: [['开放边', String(a7.openEdges)], ['非流形边', String(a7.nonManifoldEdges)], ['退化面', String(a7.degenTris)]],
-        recommendations: recs,
-        actions: [{
-          label: canStep ? `降低单元密度至 ${s.cellSize - 1} 并重试` : '已至最低单元密度——请换族',
-          disabled: !canStep,
-          run: () => {
-            const el = document.getElementById('cell-size') as HTMLInputElement | null;
-            if (!el || !canStep) return;
-            el.value = String(s.cellSize - 1);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            // 竞态修复（2026-11-21）：曾 400ms 盲等后重导——降密度重建未完成时审计跑在
-            // 旧网格上 → 假拒产级联（B6 实测 5→4→3→2）；awaitNextRebuild 等重建完成再导
-            void (async () => {
-              await awaitNextRebuild(90_000);
-              await handleExport(fmt);
-            })();
-          },
-        }],
-      });
-      return { ok: false, verifyFail: true, summary: msg };
-    }
-  }
-  const exp = await loadExport();
-  const gcodeMod = await loadGcode();
-  try {
-    switch (fmt) {
-      case 'stl': {
-        // 与 btn-stl 工具栏入口共用同一 mm 缩放（wc 域 ±π → cellSize mm），两入口产物必须一致
-        const stlNormals = baseGeo!.attributes.normal?.array as Float32Array | undefined;
-        exportedFile = `${base}.stl`;
-        exp.exportBinarySTL(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array, exportedFile, meshCont ? meshCont.scale : effMm(getState()), stlNormals);
-        break;
-      }
-      case 'vtk': {
-        const vtkNormals = baseGeo!.attributes.normal?.array as Float32Array | undefined;
-        exportedFile = `${base}.vtk`;
-        exp.exportVTK(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array, exportedFile, meshCont ? meshCont.scale : effMm(getState()), vtkNormals);
-        break;
-      }
-      case 'glb': {
-        // 彩色 GLB：携带当前顶点色（着色模式开启时）+ mm 缩放，COLOR_0 Float32
-        const glbColors = (baseGeo!.getAttribute('color')?.array as Float32Array | undefined) ?? null;
-        exportedFile = `${base}.glb`;
-        exp.exportGLB(baseGeo!.attributes.position.array as Float32Array, baseGeo!.attributes.normal?.array as Float32Array | undefined, baseGeo!.index!.array as Uint32Array, glbColors, exportedFile, meshCont ? meshCont.scale : effMm(getState()), { type: s.type, mode: s.structureMode, porosityPct: s.porosity });
-        break;
-      }
-      case '3mf': {
-        // 工业格式：mm 尺度 + 端板/构型元数据（切片机可读自定义 metadata）
-        exportedFile = `${base}.3mf`;
-        exp.export3MF(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array, exportedFile, meshCont ? meshCont.scale : effMm(getState()), {
-          configName: base, porosity: s.porosity, endplateMm: s.endplateMm, structureMode: s.structureMode,
-        });
-        break;
-      }
-      case 'gcode': {
-        // 原生切片引擎直出（诚实边界：单壁轮廓 + 扫描线填充，非工业全特征切片器）
-        const gPos = baseGeo!.attributes.position.array as Float32Array;
-        const gIdx = baseGeo!.index!.array as Uint32Array;
-        const gScale = meshCont ? meshCont.scale : effMm(s);
-        const mm = new Float32Array(gPos.length);
-        let zMin = Infinity, zMax = -Infinity;
-        for (let i = 0; i < gPos.length; i += 3) {
-          const x = gPos[i] * gScale, y = gPos[i + 1] * gScale, z = gPos[i + 2] * gScale;
-          mm[i] = x; mm[i + 1] = y; mm[i + 2] = z;
-          if (z < zMin) zMin = z;
-          if (z > zMax) zMax = z;
-        }
-        const gNum = (id: string, def: number, lo: number, hi: number) => {
-          const v = Number((document.getElementById(id) as HTMLInputElement | null)?.value ?? def);
-          return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
-        };
-        const gPresetRaw = (document.getElementById('gcode-preset') as HTMLSelectElement | null)?.value ?? 'reprap';
-        const gOpts = {
-          layerHeightMm: gNum('gcode-layer', 0.2, 0.08, 0.32),
-          lineWidthMm: gNum('gcode-line', 0.4, 0.2, 0.8),
-          zMinMm: zMin, zMaxMm: zMax,
-          filamentDiameterMm: 1.75,
-          printerPreset: (gPresetRaw === 'bambu' || gPresetRaw === 'klipper' ? gPresetRaw : 'reprap') as 'bambu' | 'klipper' | 'reprap',
-          nozzleTempC: gNum('gcode-nozzle', 210, 160, 300),
-          bedTempC: gNum('gcode-bed', 60, 0, 120),
-          feedrateMmMin: 1800,
-        };
-        const sliced = gcodeMod.sliceMesh(mm, gIdx, (gIdx.length / 3) | 0, gOpts);
-        const g = gcodeMod.compileGcode(sliced.layers, sliced.modelVolumeMm3, gOpts);
-        downloadText(g.gcode, `${base}.gcode`, 'text/plain');
-        flashToast(`G-code ${g.layerCount} 层 · 体积偏差 ${(g.volumeError * 100).toFixed(1)}%（单壁固有 10–20%）· L${gOpts.layerHeightMm} · ${gOpts.printerPreset}`);
-        break;
-      }
-      case 'cfdstl': {
-        // CFD Multi-Patch：与 binary 同一缠绕定向约定 + mm 缩放，OpenFOAM 分块边界
-        // （成功提示由函数末尾的通用 toast 统一给出，此处不再叠加）
-        const cfdNormals = baseGeo!.attributes.normal?.array as Float32Array | undefined;
-        exp.exportMultiSolidSTL(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array, `${base}-cfd.stl`, meshCont ? meshCont.scale : effMm(getState()), cfdNormals);
-        break;
-      }
-      case 'rvestl': {
-        // 【v3.0 阶段 II】周期性 RVE 网格 + PBC 节点配对表：主线程独立构建
-        // （wrapped 提取管线，与屏幕几何无关），STL 为开放缝合网格 + JSON 配对表
-        if (s.containerShape !== 'cube' || s.structureMode === 'gradient_shell' || s.hybrid.enabled || s.endplateMm > 0
-          || s.isoGrad.enabled || s.hierarchical.enabled || s.neural.enabled) {
-          const msg = '周期性 RVE 需：立方体容器 + solid/shell 模式 + 关闭混合/端板/渐变等值场/分形/神经场（批十一：这些配置不在周期单胞语义内，静默导出=均匀几何冒充）';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        const rveR = 48;
-        const rvePoro = resolveExportPorosity(s);
-        const rveRes = buildSurface({
-          type: s.type, iso: rvePoro.iso, periods: s.cellSize, resolution: rveR,
-          targetPorosity: rvePoro.targetPorosity as number, weights: s.weights, structureMode: s.structureMode,
-          containerShape: 'cube', thickness: s.thickness, gradientDir: s.gradientDir,
-          hybrid: { ...s.hybrid, enabled: false }, customFormula: s.customFormula,
-          preview: false, periodicRve: true,
-          mmPerWc: effMm(s),
-        });
-        if (rveRes.type !== 'result' || rveRes.vertCount === 0 || !rveRes.pbcPairs) {
-          const msg = '周期性 RVE 构建失败：当前参数无有效周期曲面';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        const scaleRve = effMm(s);
-        exportedFile = `${base}-pbc-rve.stl`;
-        exp.exportBinarySTL(rveRes.positions!, rveRes.indices!, exportedFile, scaleRve, rveRes.normals);
-        const sidecar = {
-          format: 'tpms-pbc-rve/1.0',
-          unit: 'millimeter',
-          note: 'STL 为开放缝合网格：全部开放边躺在单胞六面 (±L/2) 上，±L 配对面由 PBC 方程缝合；3×3×3 平铺内部 100% 水密',
-          params: { type: s.type, structureMode: s.structureMode, periods: s.cellSize, resolution: rveR, targetPorosity: s.porosity / 100 },
-          counts: { vertices: rveRes.vertCount, triangles: rveRes.triCount, solidFraction: rveRes.meshSolidFraction },
-          pbc: {
-            pairsX: rveRes.pbcPairs.pairsX,
-            pairsY: rveRes.pbcPairs.pairsY,
-            pairsZ: rveRes.pbcPairs.pairsZ,
-            edgeClasses: rveRes.pbcPairs.edgeClasses,
-            cornerClasses: rveRes.pbcPairs.cornerClasses,
-          },
-        };
-        downloadText(JSON.stringify(sidecar, null, 2), `${base}-pbc-rve.json`, 'application/json');
-        exportedFile = `${base}-pbc-rve.stl + .json`;
-        break;
-      }
-      case 'inp':
-      case 'ofmesh': {
-        // 【v3.0 阶段 III】CAE 体网格：Abaqus C3D8 INP / OpenFOAM polyMesh（体素级）
-        if (s.type === 'custom' && !s.customFormula.trim()) {
-          const msg = '自定义公式为空，无法导出体网格';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        // 【2026-10-02 审查 M4】外部 STL 容器下体素类导出此前静默按 cube/cylinder
-        // 体素化（与屏幕保形几何语义相悖且无提示）——违反无静默回退铁律，改 fail-closed
-        if (meshCont) {
-          const msg = '外部 STL 容器暂不支持体素网格导出（INP/polyMesh 为 cube/cylinder 口径）——请先移除容器或改用 STL/GLB 导出';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        // 【批十一 P1】体素模型为均匀多孔段语义（无端板覆写/混合/渐变场/分形/神经场自由度），
-        // 这些配置开启时静默导出=交付几何与 INP 不对应——fail-closed（同 meshCont 先例）
-        const voxUnsupported = voxelUnsupportedReasons(s);
-        if (voxUnsupported.length) {
-          const msg = '体网格导出暂不支持：' + voxUnsupported.join('、') + '（体素口径为基础均匀多孔段）——请关闭相关配置，或改用 STL/GLB 网格导出';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        const caeR = 40;   // 体素分辨率/轴（INP/polyMesh 共用；均衡文件体积与工程精度）
-        const caePoro = resolveExportPorosity(s);
-        // 【批十四 P1-01】targetPorosity 必须是有限值：exactCapable 时 caePoro 返回
-        // undefined，`as number` 掩盖后体素二分 1-undefined=NaN → 全固相（评估实证
-        // 75% 设计导出 64000 单元实心盒）。体素对自身离散场二分=正确口径，显式传设计值。
-        const vox = exp.buildVoxelModel({
-          type: s.type, periods: s.cellSize, weights: s.weights,
-          structureMode: s.structureMode, containerShape: s.containerShape,
-          thickness: s.thickness, targetPorosity: s.porosity / 100,
-          iso: caePoro.iso, customFormula: s.customFormula,
-          stress: s.stress,
-        }, caeR);
-        const specimen = effWidthMm(s);   // 总宽 mm（显式总宽优先；自动=cellSize mm，1 period=1 mm 约定）
-        if (fmt === 'inp') {
-          const eGPa = BASE_MODULUS[s.material] ?? BASE_MODULUS.tc4;
-          const nu = s.material === 'polymer' ? 0.35 : s.material === 'thermal' ? 0.22 : 0.34;
-          exportedFile = `${base}-voxel.inp`;
-          exp.exportAbaqusInp(vox, {
-            youngModulusMPa: eGPa * 1000, poisson: nu,
-            nominalStrain: 0.05, specimenSizeMm: specimen,
-          }, exportedFile);
-          flashToast(`Abaqus INP 导出：${vox.solidCount} 个 C3D8 单元（体素 h≈${(specimen / caeR).toFixed(3)} mm）`);
-        } else {
-          exportedFile = `${base}-polymesh.zip`;
-          exp.exportOpenfoamPolyMesh(vox, specimen, exportedFile, downloadBlob);
-          flashToast('OpenFOAM polyMesh 导出：解压到 case 的 constant/polyMesh/ 即可求解');
-        }
-        break;
-      }
-      case 'caesuite': {
-        // 【v4.0 阶段 III】CAE 验证脚本包：Abaqus/OpenFOAM 自动化求解脚本 + 壳 + 对比模板
-        if (meshCont) {
-          const msg = '外部 STL 容器暂不支持 CAE 验证套件导出（体素为 cube/cylinder 口径）';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        const suitePoro = resolveExportPorosity(s);
-        // 【批十四 P1-01】同 INP/polyMesh：体素二分需有限 targetPorosity（见上）
-        const voxV = exp.buildVoxelModel({
-          type: s.type, periods: s.cellSize, weights: s.weights,
-          structureMode: s.structureMode, containerShape: s.containerShape,
-          thickness: s.thickness, targetPorosity: s.porosity / 100,
-          iso: suitePoro.iso, customFormula: s.customFormula, stress: s.stress,
-        }, 40);
-        exportedFile = `${base}-cae-verification.zip`;
-        exp.exportVerificationSuite(
-          { type: s.type, solidCount: voxV.solidCount, voidCount: 40 ** 3 - voxV.solidCount },
-          exportedFile,
-          downloadBlob,
-          effWidthMm(s),   // 【批十七 P1-06】总宽随包贯通（壳脚本缺省/runner --specimen）
-        );
-        break;
-      }
-      case 'vti': {
-        if (s.type === 'custom' && !s.customFormula.trim()) {
-          const msg = '自定义公式为空，无法导出体素场';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        if (meshCont) {
-          const msg = '外部 STL 容器暂不支持 VTI 体素场导出（场为 cube/cylinder 口径）';
-          flashToast(msg);
-          return { ok: false, summary: msg };
-        }
-        const { field, dims } = buildVtiField(s);
-        exportedFile = `${base}.vti`;
-        // FieldData 携带 re-contour 所需 iso 与 mm 单位（solid 用 isoUsed，shell 类用 0）
-        exp.exportVTI(field, dims, exportedFile, {
-          cellSizeMm: effWidthMm(s),   // 【批十四 P1-03】物理总宽（显式优先；此前 s.cellSize 把 20mm 设计缩成 3mm）
-          isoUsed: lastIsoUsed,
-          type: s.type,
-          structureMode: s.structureMode,
-        });
-        break;
-      }
-      case 'py':
-      case 'm':
-        // 【阶段 I】自定义公式经 AST→NumPy/MATLAB 翻译后可导出；编译失败（含 hybrid B 侧）才拦截
-        if (s.type === 'custom' || (s.hybrid.enabled && s.hybrid.typeB === 'custom')) {
-          try {
-            getCompiledCustomFormula(s.customFormula);
-          } catch (err) {
-            const msg = '自定义公式无法翻译为脚本：' + (err instanceof Error ? err.message : String(err));
-            flashToast(msg);
-            return { ok: false, summary: msg };
-          }
-        }
-        exportedFile = fmt === 'py' ? `${base}.py` : `${base}.m`;
-        if (fmt === 'py') exp.exportPythonScript(s, exportedFile);
-        else exp.exportMatlabScript(s, exportedFile);
-        break;
-      case 'bibtex': {
-        const pos = baseGeo?.attributes.position?.array as Float32Array | undefined;
-        const meshHash = pos ? hashArray(pos) : 'nogeo';
-        exportedFile = `${base}.bib`;
-        downloadText(exp.generateBibTeX(s, lastPhysicsMetrics, meshHash, buildShareURL()), exportedFile, 'text/plain');
-        break;
-      }
-      case 'json': {
-        const pos = baseGeo?.attributes.position?.array as Float32Array | undefined;
-        const meshHash = pos ? hashArray(pos) : 'nogeo';
-        exportedFile = `${base}.json`;
-        downloadText(exp.generateJSONSidecar(s, lastPhysicsMetrics, meshHash, { resolution: lastBuildResolution, isoUsed: lastIsoUsed }, buildShareURL()), exportedFile, 'application/json');
-        break;
-      }
-      case 'design': {
-        exportedFile = `tpms-design-${s.type}-p${s.porosity}.json`;
-        downloadText(JSON.stringify(buildDesignFile(s), null, 2), exportedFile, 'application/json');
-        break;
-      }
-      case 'pkg': {
-        // 【交付包 v1.0】（2026-10-24 审查"完整交付包"方向首档）：一份 ZIP = 完整设计
-        // （design.json，可经「导入设计」恢复=换电脑可复现）+ 水密 STL（needGeo 门+升档
-        // 已过）+ manifest 哈希链（尺寸契约/水密审计实测值/模型口径/逐文件 sha256 前 16
-        // ——每个结果追到输入与版本）。文件名带时间戳：同名导出不混淆另一设计。
-        const designText = JSON.stringify(buildDesignFile(s), null, 2);
-        const pkgPos = baseGeo!.attributes.position.array as Float32Array;
-        const pkgIdx = baseGeo!.index!.array as Uint32Array;
-        const pkgNrm = baseGeo!.attributes.normal?.array as Float32Array | undefined;
-        const pkgScale = meshCont ? meshCont.scale : effMm(s);
-        const stlBuf = exp.buildBinarySTL(pkgPos, pkgIdx, pkgScale, pkgNrm);
-        const stlBytes = new Uint8Array(stlBuf);
-        const enc = new TextEncoder();
-        const designBytes = enc.encode(designText);
-        const sha16 = async (data: ArrayBuffer | Uint8Array): Promise<string> => {
-          const ab = data instanceof Uint8Array
-            ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
-            : data;
-          const dg = await crypto.subtle.digest('SHA-256', ab);
-          return [...new Uint8Array(dg)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
-        };
-        const [shaDesign, shaStl] = await Promise.all([sha16(designBytes), sha16(stlBytes)]);
-        const aPkg = auditMeshIndices(pkgPos, pkgIdx);
-        const manifest = {
-          format: 'tpms-delivery/1.0',
-          platform: 'TPMS Explorer v1.3.0',
-          savedAt: new Date().toISOString(),
-          sizeContract: {
-            totalWidthMm: meshCont ? null : effWidthMm(s),
-            periods: s.cellSize,
-            cellSizeMm: meshCont ? null : effWidthMm(s) / s.cellSize,
-            convention: meshCont
-              ? '外部 STL 容器口径：几何随容器原文件毫米尺度（meshCont.scale）'
-              : s.specimenSizeMm != null
-                ? `UI 显式总宽：总宽=${effWidthMm(s)} mm，单胞=总宽÷周期=${(effWidthMm(s) / s.cellSize).toFixed(3)} mm（Pareto/逆设计采用自动写入）`
-                : 'UI「1 周期=1mm」：总宽=周期数 mm，单胞恒 1mm（派生=总宽÷周期）；「结构参数→试样总宽」可设任意总宽',
-          },
-          meshAudit: { openEdges: aPkg.openEdges, nonManifoldEdges: aPkg.nonManifoldEdges, degenTris: aPkg.degenTris, note: '交付门=与 CLI 同口径，任一非零不交付（此包已通过）' },
-          modelProvenance: {
-            type: s.type, structureMode: s.structureMode, containerShape: s.containerShape,
-            material: s.material, resolution: lastBuildResolution, isoUsed: lastIsoUsed,
-            exactSolver: lastBuildUsedExact, meshHash: hashArray(pkgPos),
-            metrics: lastPhysicsMetrics ? {
-              svRatio: lastPhysicsMetrics.svRatio, gibsonAshbyE: lastPhysicsMetrics.gibsonAshbyE,
-              C1: lastPhysicsMetrics.C1, permeability_mm2: lastPhysicsMetrics.permeability,
-            } : null,
-            note: 'metrics=Gibson-Ashby 网格标定口径（gibson-ashby.ts）；inverse-design 文献带口径不同源（差~27%，2026-10-02 勘正在案）',
-          },
-          files: [
-            { name: 'design.json', bytes: designBytes.byteLength, sha256_16: shaDesign },
-            { name: `${base}.stl`, bytes: stlBytes.byteLength, sha256_16: shaStl },
-          ],
-          importHint: 'design.json 经工程版工具栏「导入设计」恢复（或打开其中 shareUrl）',
-        };
-        const manifestText = JSON.stringify(manifest, null, 2);
-        const zip = exp.buildStoredZip([
-          { name: 'design.json', data: designBytes },
-          { name: `${base}.stl`, data: stlBytes },
-          { name: 'manifest.json', data: enc.encode(manifestText) },
-        ]);
-        const ts = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-        const zipAb = zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength) as ArrayBuffer;
-        exportedFile = `tpms-pkg-${s.type}-p${s.porosity}-${ts}.zip`;
-        downloadBlob(new Blob([zipAb], { type: 'application/zip' }), exportedFile);
-        break;
-      }
-      default:
-        return { ok: false, summary: `未知导出格式：${fmt}` };
-    }
-    flashToast(`已导出 ${fmt.toUpperCase()}`);
-    taskFlow.exportSig = geometryStateKey(s);
-    refreshTaskFlow();
-    return { ok: true, filename: exportedFile, summary: `已导出 ${exportedFile}（${fmt.toUpperCase()}）` };
-  } catch (err) {
-    const msg = '导出失败：' + (err instanceof Error ? err.message : String(err));
-    flashToast(msg);
-    return { ok: false, summary: msg };
-  }
-}
-
-// buildVtiField → export/vti-field.ts；hashArray → utils/hash-array.ts

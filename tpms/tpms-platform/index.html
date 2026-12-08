@@ -315,6 +315,36 @@
   }
   .wizard-close:hover{background:rgba(15,23,42,0.08);color:var(--ink)}
 
+  /* 场景向导 · 暗色对比度（Antigravity 预审：.wizard-card 内浅色硬编码在 dark 下不可读） */
+  :root[data-theme="dark"] .wizard-card{
+    background:var(--panel-solid,#111827);border-color:rgba(255,255,255,0.12);
+    box-shadow:0 24px 64px rgba(0,0,0,0.55);
+  }
+  :root[data-theme="dark"] .wizard-actions{border-top-color:rgba(255,255,255,0.10)}
+  :root[data-theme="dark"] .wstep{border-color:rgba(255,255,255,0.12);background:rgba(255,255,255,0.04);color:#94a3b8}
+  :root[data-theme="dark"] .wstep.active{border-color:rgba(56,189,248,0.55);background:rgba(56,189,248,0.12);color:var(--accent-3)}
+  :root[data-theme="dark"] .wstep.done{border-color:rgba(52,211,153,0.45);background:rgba(52,211,153,0.12);color:#6ee7b7}
+  :root[data-theme="dark"] .wbtn{border-color:rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e2e8f0}
+  :root[data-theme="dark"] .wbtn:hover{background:rgba(255,255,255,0.12)}
+  :root[data-theme="dark"] .wscen{border-color:rgba(255,255,255,0.12);background:rgba(255,255,255,0.03)}
+  :root[data-theme="dark"] .wscen:hover{border-color:rgba(56,189,248,0.45);background:rgba(56,189,248,0.08)}
+  :root[data-theme="dark"] .wscen.active{border-color:var(--accent-3);background:rgba(56,189,248,0.12);box-shadow:0 0 0 1px rgba(56,189,248,0.35)}
+  :root[data-theme="dark"] .wscen h4{color:#e2e8f0}
+  :root[data-theme="dark"] .wfield label{color:#cbd5e1}
+  :root[data-theme="dark"] .wfield input,
+  :root[data-theme="dark"] .wfield select{background:#0b1220;border-color:rgba(255,255,255,0.14);color:#e2e8f0}
+  :root[data-theme="dark"] .wfield select option{background:#0b1220;color:#e2e8f0}
+  :root[data-theme="dark"] .wcand{border-color:rgba(255,255,255,0.12);background:rgba(255,255,255,0.03)}
+  :root[data-theme="dark"] .wcand:hover{border-color:rgba(56,189,248,0.45)}
+  :root[data-theme="dark"] .wcand.active{border-color:var(--accent-3);background:rgba(56,189,248,0.12)}
+  :root[data-theme="dark"] .wcand h5{color:#e2e8f0}
+  :root[data-theme="dark"] .wcand .wmetric b{color:#e2e8f0}
+  :root[data-theme="dark"] .wcheck-row.ok{background:rgba(52,211,153,0.12);color:#6ee7b7}
+  :root[data-theme="dark"] .wcheck-row.fail{background:rgba(248,113,113,0.12);color:#fca5a5}
+  :root[data-theme="dark"] .wcheck-row.warn{background:rgba(251,191,36,0.12);color:#fcd34d}
+  :root[data-theme="dark"] .wizard-close{border-color:rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#94a3b8}
+  :root[data-theme="dark"] .wizard-close:hover{background:rgba(255,255,255,0.12);color:#fff}
+
 
   /* ═══ 批五 任务流卡：设计→候选→制造检查→导出→试验分析 连续入口 ═══ */
   .taskflow{margin:0 0 10px;padding:8px 8px;background:rgba(8,145,178,0.04);
@@ -946,6 +976,13 @@
   #nl-cfgrow{display:none;flex-wrap:wrap;gap:6px;align-items:center}
   #nl-cfgrow input[type="password"]{flex:1;min-width:110px}
   .nl-remember{font-size:.64rem;display:flex;gap:3px;align-items:center;color:var(--ink-2,#334155);white-space:nowrap}
+  .nl-preset-btn{
+    padding:3px 10px;border-radius:6px;font-size:.66rem;font-weight:600;cursor:pointer;
+    border:1px solid rgba(8,145,178,0.30);background:rgba(8,145,178,0.06);color:var(--accent-d);
+    transition:all .14s var(--ease-out);white-space:nowrap;
+  }
+  .nl-preset-btn:hover{background:rgba(8,145,178,0.14);border-color:var(--accent)}
+  :root[data-theme="dark"] .nl-preset-btn{border-color:rgba(56,189,248,0.28);background:rgba(56,189,248,0.08);color:var(--accent-3)}
 
   /* ═══════════════════════════════════════════════════════════════
      暗色主题组件覆盖（末尾块：利用层叠顺序，零 !important）
@@ -1633,6 +1670,7 @@ window.addEventListener('error', function(e) {
           <label style="font-size:.7rem;display:flex;align-items:center;gap:6px;margin-top:4px"><input type="checkbox" id="expfit-df"> 输入为位移-载荷（勾选后按 L0/A0 换算）</label>
           <canvas id="expfit-curve" width="280" height="150" style="display:none;width:100%;margin-top:6px;border:1px solid var(--panel-border);border-radius:6px"></canvas>
           <div class="field-note" id="expfit-result" style="display:none;white-space:pre-line"></div>
+          <div class="field-note" id="cal-band-expfit" style="margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid rgba(8,145,178,0.22);background:rgba(8,145,178,0.05);white-space:pre-line"></div>
           <div class="field-note" style="margin-top:6px"><a href="#" id="sb-link-from-expfit" style="color:rgba(79,195,247,.9)">需生成仿真对照曲线？→ CAE 仿真工作台</a></div>
         </div>
       </details>
@@ -1826,6 +1864,7 @@ window.addEventListener('error', function(e) {
           <canvas id="pareto-canvas" width="640" height="360" style="width:100%;border:1px solid #2a3350;border-radius:6px;margin-top:6px;background:#0d1220"></canvas>
           <div class="field-note" id="pareto-hover" style="display:none;margin-top:4px"></div>
           <div class="field-note" id="pareto-note">三目标非支配前沿：等效模量 E（力学支撑，越大越好）× 渗透率 κ（传质输送，越大越好）× 比表面积 Sv（细胞附着面积，越大越好）——骨支架设计的三难权衡。解析代理（Gibson-Ashby × Kozeny-Carman，与逆向求解器同源公式）毫秒级扫描 26 族 × 孔隙率 × 单元密度；<b>点击前沿点</b>将该设计写回主界面参数。约束过滤在<b>可行子集上重算</b>非支配前沿（被支配点在支配者被约束剔除后可能浮出）。log-log 坐标；颜色=Sv（黄高蓝低）；○=前沿点 ·=被支配点。</div>
+          <div class="field-note" id="cal-band-pareto" style="margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid rgba(8,145,178,0.22);background:rgba(8,145,178,0.05);white-space:pre-line"></div>
         </div>
       </details>
       <button type="button" class="group-more-btn" data-reveal-group="grp-sim">显示本组高阶仿真面板 (+10)</button>
@@ -1857,6 +1896,9 @@ window.addEventListener('error', function(e) {
 
       <details class="sect" id="sect-engview" data-tier="core">
         <summary class="sect-h">工程观察</summary>
+        <div class="field">
+          <div class="field-note" id="cal-band" style="margin:2px 0 8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(8,145,178,0.22);background:rgba(8,145,178,0.05);white-space:pre-line"></div>
+        </div>
         <div class="opt-row two">
           <button class="opt active" data-container="cube">立方体容器<span class="o-sub">Cube</span></button>
           <button class="opt" data-container="cylinder">圆柱体容器<span class="o-sub">Cylinder</span></button>
@@ -2153,6 +2195,10 @@ window.addEventListener('error', function(e) {
       <input id="nl-key-input" type="password" placeholder="API Key（仅存本浏览器）" aria-label="API Key">
       <label class="nl-remember"><input type="checkbox" id="nl-key-remember">记住</label>
       <button id="nl-cfg-save">保存</button>
+      <div id="nl-presets" style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">
+        <button type="button" class="nl-preset-btn" data-preset="deepseek" title="填充 DeepSeek 端点">DeepSeek</button>
+        <button type="button" class="nl-preset-btn" data-preset="mimo" title="填充 MiMo Token Plan 端点">MiMo Token Plan</button>
+      </div>
     </div>
   </div>
   </main>

@@ -123,7 +123,7 @@ console.log('\n[C] BYO Key 零泄漏（结构级审计）');
 // ══ D. 无 key 零回归路径钉（结构级）══
 console.log('\n[D] 规则版同步路径钉（行为级由 nl_agent_audit/run_all 覆盖）');
 {
-  const mainSrc = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const mainSrc = (readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/agent-controller.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf8'));
   check('规则同步链 parseNL→applyNLIntent 在位', mainSrc.includes('applyNLIntent(parseNL(text))'));
   check('Agent 分支前有 key 门（无 key 不进异步路径）', /if \(cfg\.kind === 'rules' \|\| \(needKey && !getByoKey\(\)\)\)/.test(mainSrc));
   // A3：导出水密门失败回流修复循环（对齐 CLI verify 含水密门语义）——结构级断言
@@ -215,7 +215,7 @@ console.log('\n[F] 双壳 iframe 桥接线（结构级）');
   const bridgeSrc = readFileSync(join(PLATFORM, 'src/core/iframe-bridge.ts'), 'utf8');
   check('F1 桥服务端同源+嵌入双校验', bridgeSrc.includes('e.origin !== location.origin') && bridgeSrc.includes('window.parent === window'));
   check('F2 重活滑动窗 cap（Σ≤4096/60s，apply=periods³·verify=512）', bridgeSrc.includes('CAP_BUDGET: 4096') && bridgeSrc.includes('CAP_WINDOW_MS: 60_000') && bridgeSrc.includes('? 512 :'));
-  const mainSrc2 = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const mainSrc2 = (readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/agent-controller.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf8'));
   check('F3 工程壳被嵌入时开桥且复用同源执行体', mainSrc2.includes('wireHarnessBridge') && mainSrc2.includes('serveBridge({') && mainSrc2.includes('apply: agentMeshExec') && mainSrc2.includes('verify: agentVerifyExec'));
   const harnessSrc = readFileSync(join(PLATFORM, 'src/harness-main.ts'), 'utf8');
   check('F4 驾驶舱壳经桥驱动+规则兜底经桥应用', harnessSrc.includes('bridge.attach()') && harnessSrc.includes("bridge.request('apply'") && harnessSrc.includes("bridge.request('verify'") && harnessSrc.includes('parseNL'));
@@ -374,7 +374,7 @@ displacement_mm,force_N
     `E=${isoRes.metrics.elasticModulusE.toFixed(1)} pl=${isoRes.metrics.plateauStress.toFixed(2)} kInt=${fcRes.kInt.toExponential(2)}`);
 
   const bridgeSrc2 = readFileSync(join(PLATFORM, 'src/core/iframe-bridge.ts'), 'utf8');
-  const mainSrc3 = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const mainSrc3 = (readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/agent-controller.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf8'));
   const harnessSrc2 = readFileSync(join(PLATFORM, 'src/harness-main.ts'), 'utf8');
   const harnessHtml2 = readFileSync(join(PLATFORM, 'harness.html'), 'utf8');
   check('H5 iframe-bridge + main + harness 在线仿真/后处理/CAE 交付同源接线',
@@ -434,7 +434,7 @@ console.log('\n[I] Phase 3 闭环：LPBF/骨长入/水平集/声子能带 + isoG
     `zero=${phRes.zeroModesAtGamma} cRatio=${(phRes.cMeasuredMs / phRes.cTargetMs).toFixed(3)} gaps=${phRes.bandgaps.length}`);
 
   const bridgeSrc3 = readFileSync(join(PLATFORM, 'src/core/iframe-bridge.ts'), 'utf8');
-  const mainSrc4 = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const mainSrc4 = (readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/agent-controller.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf8'));
   const harnessSrc3 = readFileSync(join(PLATFORM, 'src/harness-main.ts'), 'utf8');
   const harnessHtml3 = readFileSync(join(PLATFORM, 'harness.html'), 'utf8');
   check('I5 Phase 3 桥接协议/槽位透传/自治流水线与工程报告静态接线完整',
@@ -677,7 +677,7 @@ console.log('\n[I] Phase 3 闭环：LPBF/骨长入/水平集/声子能带 + isoG
   const hHtml5 = readFileSync(join(PLATFORM, 'harness.html'), 'utf8');
   const dshSrc5 = readFileSync(join(PLATFORM, 'src/harness-cae-dsh.ts'), 'utf8');
   const brSrc5 = readFileSync(join(PLATFORM, 'src/core/iframe-bridge.ts'), 'utf8');
-  const mainSrc5 = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const mainSrc5 = (readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/agent-controller.ts'), 'utf8') + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf8'));
   check('K4 Phase 5 前端残差/WSS SVG 监控 + 四级对标矩阵 + overlay-stl 3D 视口接线完整',
     hHtml5.includes('id="cae-residual-svg"')
     && hHtml5.includes('id="cae-wss-svg"')

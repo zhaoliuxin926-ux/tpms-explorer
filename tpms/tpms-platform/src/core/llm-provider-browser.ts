@@ -40,6 +40,12 @@ export const DEFAULT_MODELS: Record<'openai' | 'ollama', string> = {
   ollama: 'qwen2.5:7b',
 };
 
+/** 已知 OpenAI 兼容端点预设（供 UI 快速填充 baseUrl/model；key 由用户经设置面板输入，不落盘） */
+export const KNOWN_PROVIDER_PRESETS: ReadonlyArray<{ label: string; baseUrl: string; model: string }> = [
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  { label: 'MiMo Token Plan', baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', model: 'mimo-v2.5-pro' },
+];
+
 /** 五类确定性错误（Gemini Q1 Error Taxonomy；ERR_NO_KEY 在路径决策层处理） */
 export type LlmErrorCode =
   | 'ERR_CORS_OR_NETWORK'

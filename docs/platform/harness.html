@@ -47,6 +47,8 @@
   .nl-remember{font-size:11.5px;display:flex;gap:4px;align-items:center;color:var(--ink-2);white-space:nowrap}
   .cfgsave{font-size:12px;padding:5px 14px;border-radius:var(--r-s);border:1px solid var(--accent-deep);color:var(--accent);background:rgba(34,211,238,.06)}
   .cfgsave:hover{background:rgba(34,211,238,.12)}
+.nl-preset-btn{padding:3px 10px;border-radius:var(--r-s);font-size:11px;font-weight:600;cursor:pointer;border:1px solid rgba(34,211,238,.30);background:rgba(34,211,238,.06);color:var(--accent);transition:all .14s}
+.nl-preset-btn:hover{background:rgba(34,211,238,.14);border-color:var(--accent)}
 
   /* 主体双栏 */
   .main{flex:1;display:flex;min-height:0}
@@ -243,11 +245,11 @@
     .viewport{min-height:150px}
   }
 </style>
-  <script type="module" crossorigin src="./assets/harness-DUCNX14T.js"></script>
+  <script type="module" crossorigin src="./assets/harness-57MYibSQ.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-DK3Fl9T5.js">
   <link rel="modulepreload" crossorigin href="./assets/gibson-ashby-CfdDFGgz.js">
   <link rel="modulepreload" crossorigin href="./assets/inverse-design-B5GZY3TP.js">
-  <link rel="modulepreload" crossorigin href="./assets/llm-provider-browser-LE2TG9g8.js">
+  <link rel="modulepreload" crossorigin href="./assets/llm-provider-browser-DVESytsb.js">
   <link rel="modulepreload" crossorigin href="./assets/experimental-fit-BVfNbZgB.js">
 </head>
 <body>
@@ -278,6 +280,10 @@
     <input id="key-input" type="password" placeholder="API Key（仅存本浏览器）" aria-label="API Key">
     <label class="nl-remember"><input type="checkbox" id="key-remember">记住</label>
     <button class="cfgsave" id="cfg-save">保存设置</button>
+    <div id="cfg-presets" style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap">
+      <button type="button" class="nl-preset-btn" data-preset="deepseek" title="填充 DeepSeek 端点">DeepSeek</button>
+      <button type="button" class="nl-preset-btn" data-preset="mimo" title="填充 MiMo Token Plan 端点">MiMo Token Plan</button>
+    </div>
   </div>
 
   <div class="main">

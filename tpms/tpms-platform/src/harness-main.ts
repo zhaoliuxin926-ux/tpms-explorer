@@ -2281,6 +2281,27 @@ $('cfg-save')?.addEventListener('click', () => {
   if (k) setByoKey(k.value.trim(), cfg.rememberKey);
   addFinal('Agent 设置已保存（Key 仅存本浏览器，不进分享链接/导出件）。');
 });
+// 已知端点预设快速填充（DeepSeek / MiMo Token Plan）
+{
+  const presetMap: Record<string, { baseUrl: string; model: string }> = {
+    deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+    mimo: { baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', model: 'mimo-v2.5-pro' },
+  };
+  document.querySelectorAll<HTMLButtonElement>('.nl-preset-btn[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = presetMap[btn.dataset.preset ?? ''];
+      if (!p) return;
+      const b = $('baseurl') as HTMLInputElement | null;
+      const m = $('model') as HTMLInputElement | null;
+      if (b) b.value = p.baseUrl;
+      if (m) m.value = p.model;
+      if (providerSel && providerSel.value === 'rules') {
+        providerSel.value = 'openai';
+        endpointHint();
+      }
+    });
+  });
+}
 
 updateSessionPill();
 renderSimTriangle();
