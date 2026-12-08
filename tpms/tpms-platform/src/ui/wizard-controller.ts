@@ -1,25 +1,34 @@
 /**
- * wizard-controller.ts — 3 分钟场景向导（M1）
+ * wizard-controller.ts — 3 分钟场景向导（M1 + Antigravity 返工修订）
  *
- * 四步闭环：① 场景+3 指标 → ② 真 Pareto/逆向引擎 Top-3 候选（点击实时 3D 预览）
- *          → ③ 真制造几何检查 + 导出水密预检 → ④ 一键交付包导出。
- * 内核单源：forwardModel / paretoFront / nearestFrontCandidates（与逆向求解器同源）；
- * 制造检查与导出走既有 DOM 按钮（btn-mfg / handleExport 同路径），不写死假数据。
+ * 四步闭环：① 场景+3 指标 → ② 真 Pareto/逆向引擎 Top-3 候选（点击经 deps.applyCandidate
+ *          走 setState+syncUI+updateBadges+updateStructureDesc+scheduleRebuild 真重建链）
+ *          → ③ 真制造几何检查 + 导出门矩阵水密预检（buildExportBlockRecommendations 程序化建议）
+ *          → ④ deps.exportPackage 触发 handleExport('pkg') 交付包导出（关闭遮罩不挡拦截卡）。
+ * 内核单源：forwardModel / paretoFront / nearestFrontCandidates + export-gate-recs 矩阵。
  */
-import { setState } from '../state';
+import type { AppStatePatch } from '../state';
 import { paretoFront, nearestFrontCandidates, type ParetoPoint } from '../physics/ml-surrogate';
 import { forwardModel } from '../physics/inverse-design';
+import { getExportGateMatrix, buildExportBlockRecommendations } from '../core/export-gate-recs';
 import type { TpmType } from '../types';
+
+export interface WizardDeps {
+  /** 写回主界面并完成 3D 重建（setState+syncUI+updateBadges+updateStructureDesc+scheduleRebuild） */
+  applyCandidate(patch: AppStatePatch): void;
+  /** 关闭向导遮罩并触发交付包导出（handleExport('pkg')，不挡 #block-card） */
+  exportPackage(): void;
+  flashToast(msg: string): void;
+}
 
 export interface WizardScenario {
   id: string;
   title: string;
   desc: string;
   fields: { key: string; label: string; unit: string; def: number; min: number; max: number; step: number }[];
-  /** 指标 → DesignTargets 映射（真引擎输入） */
   toTargets(v: Record<string, number>): { ETarget: number; kappaTarget: number; porosityTarget: number };
-  /** 场景专属默认族偏好（扫描时加权展示，不硬过滤） */
-  preferTypes?: TpmType[];
+  /** 场景偏好族（扫描结果优先呈现这些族，其余如实标注为补充候选） */
+  preferTypes: TpmType[];
 }
 
 const SCENARIOS: WizardScenario[] = [
@@ -65,19 +74,46 @@ interface WizardState {
   step: number;
   scenId: string;
   values: Record<string, number>;
-  candidates: { point: ParetoPoint; dist: number }[];
+  candidates: { point: ParetoPoint; dist: number; preferred: boolean }[];
   selected: number;
+  /** 第 3 步：制造检查结果文本 */
   mfgReport: string;
   mfgOk: boolean;
+  /** 第 3 步：水密预检（矩阵实测）与壁厚判定 */
+  watertightNote: string;
+  watertightOk: boolean;
+  wallNote: string;
+  /** 第 3 步：程序化替代建议（buildExportBlockRecommendations，非硬编码） */
+  recLines: string[];
+  /** 第 4 步：导出触发说明（与第 3 步水密预检分账，防串台） */
   exportNote: string;
 }
 
 function el(id: string): HTMLElement | null { return document.getElementById(id); }
 
-function scanPareto(scen: WizardScenario, values: Record<string, number>): { point: ParetoPoint; dist: number }[] {
+/** ParetoPoint.cellSize=物理单胞 mm；AppState.cellSize=周期数 k、specimenSizeMm=物理总宽 mm */
+function candidateToPatch(scen: WizardScenario, p: ParetoPoint, values: Record<string, number>): AppStatePatch {
+  const cellMm = p.cellSize;
+  let periods = 3;
+  let specimen: number | undefined = +(3 * cellMm).toFixed(2);
+  if (scen.id === 'iso') {
+    // 压缩试样场景：specimenSizeMm 同步用户填的 H（物理总宽/高度口径），周期数按 H/单胞 取整
+    const h = values.h;
+    specimen = Number.isFinite(h) && h > 0 ? h : +(3 * cellMm).toFixed(2);
+    periods = Math.max(1, Math.min(5, Math.round(specimen / Math.max(0.5, cellMm))));
+  }
+  return {
+    type: p.type as never,
+    porosity: Math.round(p.porosity * 100),
+    cellSize: periods,
+    specimenSizeMm: specimen,
+    customFormula: '',
+  };
+}
+
+function scanPareto(scen: WizardScenario, values: Record<string, number>): { point: ParetoPoint; dist: number; preferred: boolean }[] {
   const t = scen.toTargets(values);
   const grid: ParetoPoint[] = [];
-  // 与 bindParetoCard 同域扫描：26 族 × 孔隙率 0.55–0.90 × 单胞 2–5mm
   const scanTypes: TpmType[] = [
     'gyroid', 'diamond', 'schwarz', 'neovius', 'iwp', 'frd', 'lidinoid', 'splitp',
     'octo', 'karcher', 'fks', 'fky', 'gprime', 'fcks', 'dprime', 'dp', 'dd', 'dg',
@@ -96,13 +132,20 @@ function scanPareto(scen: WizardScenario, values: Record<string, number>): { poi
     }
   }
   const front = paretoFront(grid);
-  // κ 目标 0 表示不约束——nearestFrontCandidates 要求正数，做保守回退
   const targetE = t.ETarget > 0 ? t.ETarget : 1;
   const targetK = t.kappaTarget > 0 ? t.kappaTarget : 1e-9;
-  return nearestFrontCandidates(front, targetE, targetK, 3);
+  const raw = nearestFrontCandidates(front, targetE, targetK, 8);
+  // preferTypes 消费：场景偏好族优先呈现，其余如实标注为补充候选（按距离稳定排序）
+  const preferredSet = new Set(scen.preferTypes as string[]);
+  const withFlag = raw.map((r) => ({ ...r, preferred: preferredSet.has(String(r.point.type)) }));
+  withFlag.sort((a, b) => {
+    if (a.preferred !== b.preferred) return a.preferred ? -1 : 1;
+    return a.dist - b.dist;
+  });
+  return withFlag.slice(0, 3);
 }
 
-function renderStep(ws: WizardState, body: HTMLElement): void {
+function renderStep(ws: WizardState, body: HTMLElement, deps: WizardDeps): void {
   body.innerHTML = '';
   if (ws.step === 1) {
     const scen = SCENARIOS.find((s) => s.id === ws.scenId) ?? SCENARIOS[0];
@@ -116,8 +159,11 @@ function renderStep(ws: WizardState, body: HTMLElement): void {
       b.addEventListener('click', () => {
         ws.scenId = s.id;
         ws.values = Object.fromEntries(s.fields.map((f) => [f.key, f.def]));
-        ws.candidates = []; ws.selected = -1; ws.mfgReport = ''; ws.exportNote = '';
-        renderStep(ws, body);
+        ws.candidates = []; ws.selected = -1;
+        ws.mfgReport = ''; ws.mfgOk = false;
+        ws.watertightNote = ''; ws.watertightOk = false; ws.wallNote = '';
+        ws.recLines = []; ws.exportNote = '';
+        renderStep(ws, body, deps);
         syncStepChrome(ws);
       });
       grid.appendChild(b);
@@ -144,10 +190,9 @@ function renderStep(ws: WizardState, body: HTMLElement): void {
   } else if (ws.step === 2) {
     if (!ws.candidates.length) {
       const run = document.createElement('button');
-      run.type = 'button'; run.className = 'wbtn primary'; run.textContent = '扫描 Pareto 前候取 Top-3';
+      run.type = 'button'; run.className = 'wbtn primary'; run.textContent = '扫描 Pareto 前沿取 Top-3';
       run.addEventListener('click', () => {
         run.disabled = true; run.textContent = '扫描中…';
-        // 让浏览器先绘制禁用态
         setTimeout(() => {
           try {
             const scen = SCENARIOS.find((s) => s.id === ws.scenId) ?? SCENARIOS[0];
@@ -157,55 +202,86 @@ function renderStep(ws: WizardState, body: HTMLElement): void {
             ws.candidates = [];
             body.insertAdjacentHTML('beforeend', `<div class="wcheck-row fail">扫描失败：${e instanceof Error ? e.message : String(e)}</div>`);
           }
-          renderStep(ws, body);
+          renderStep(ws, body, deps);
           syncStepChrome(ws);
         }, 30);
       });
       body.appendChild(run);
-      body.insertAdjacentHTML('beforeend', '<p class="wizard-sub" style="margin-top:12px">扫描 26 族 × 孔隙率 × 单胞网格，经非支配排序得前沿，再按 log 空间距离取 Top-3——与逆向求解器同源内核。</p>');
+      body.insertAdjacentHTML('beforeend', '<p class="wizard-sub" style="margin-top:12px">扫描 26 族 × 孔隙率 × 单胞网格，经非支配排序得前沿，再按 log 空间距离取 Top-3——与逆向求解器同源内核。场景偏好族优先呈现。</p>');
     } else {
       const grid = document.createElement('div');
       grid.className = 'wcand-grid';
       ws.candidates.forEach((c, i) => {
         const card = document.createElement('div');
         card.className = 'wcand' + (i === ws.selected ? ' active' : '');
-        card.innerHTML = `<h5>#${i + 1} ${c.point.type} · p=${(c.point.porosity * 100).toFixed(0)}%</h5>
+        card.innerHTML = `<h5>#${i + 1} ${c.point.type} · p=${(c.point.porosity * 100).toFixed(0)}%${c.preferred ? ' <span class="tier-badge badge-eng">偏好</span>' : ' <span class="tier-badge badge-lab">补充</span>'}</h5>
           <div class="wmetric">E = <b>${c.point.E.toFixed(2)}</b> GPa<br>
           κ = <b>${c.point.kappa.toExponential(2)}</b> m²<br>
           Sv = <b>${c.point.sea.toFixed(2)}</b> /mm<br>
           单胞 = <b>${c.point.cellSize}</b> mm · 距离 = ${c.dist.toFixed(3)}</div>`;
         card.addEventListener('click', () => {
           ws.selected = i;
-          // 实时 3D 预览：写回主界面状态（真 setState 链路）
-          setState({ type: c.point.type, porosity: Math.round(c.point.porosity * 100), cellSize: c.point.cellSize, customFormula: '' });
-          renderStep(ws, body);
+          // 真重建链：setState+syncUI+updateBadges+updateStructureDesc+scheduleRebuild（deps 注入）
+          const scen = SCENARIOS.find((s) => s.id === ws.scenId) ?? SCENARIOS[0];
+          deps.applyCandidate(candidateToPatch(scen, c.point, ws.values));
+          renderStep(ws, body, deps);
           syncStepChrome(ws);
         });
         grid.appendChild(card);
       });
       body.appendChild(grid);
-      body.insertAdjacentHTML('beforeend', '<p class="wizard-sub" style="margin-top:10px">点击卡片即写回主界面并实时 3D 预览（走 setState 真链路）。</p>');
+      body.insertAdjacentHTML('beforeend', '<p class="wizard-sub" style="margin-top:10px">点击卡片即写回主界面并完成 3D 重建（setState→syncUI→updateBadges→updateStructureDesc→scheduleRebuild）。偏好=场景推荐族，补充=前沿上其他可行妥协。</p>');
     }
   } else if (ws.step === 3) {
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'wbtn primary'; btn.textContent = '一键制造检查 + 水密预检';
     btn.addEventListener('click', () => {
       btn.disabled = true; btn.textContent = '检查中…';
+      // 清空旧结果防误读（Antigravity 返工 #3）
+      const mfgOut = el('mfg-result');
+      const prevText = mfgOut ? (mfgOut.textContent ?? '') : '';
+      if (mfgOut) { mfgOut.textContent = ''; mfgOut.style.display = 'none'; }
+      ws.mfgReport = ''; ws.watertightNote = ''; ws.wallNote = ''; ws.recLines = [];
       // 真制造检查：触发既有 btn-mfg（体素化 + manufacturing-audit 同路径）
       const mfgBtn = el('btn-mfg') as HTMLButtonElement | null;
-      const mfgOut = el('mfg-result');
       if (mfgBtn && mfgOut) {
         mfgBtn.click();
         const t0 = Date.now();
         const poll = () => {
           const txt = (mfgOut.textContent ?? '').trim();
-          if (txt && txt.length > 20) {
+          // 仅在文本变化且非空时采信（防旧结果串台）
+          if (txt && txt.length > 20 && txt !== prevText) {
             ws.mfgReport = txt;
             ws.mfgOk = !/失败|不支持|暂不支持/.test(txt);
-            // 水密预检：检查当前设计是否已触发导出门（读 export 状态徽标）
-            const expBadge = document.querySelector('[data-badge="export"]')?.textContent ?? '';
-            ws.exportNote = expBadge === '✓' ? '导出门已通过（当前设计水密可导出）' : '导出门未触发——请在主界面执行一次高清导出预检，或接受本步几何检查结果后在第 ④ 步导出时自动触发水密门';
-            renderStep(ws, body);
+            // 壁厚判定（结合用户输入的最小打印壁厚）
+            const scen = SCENARIOS.find((s) => s.id === ws.scenId) ?? SCENARIOS[0];
+            const wall = ws.values.wall ?? scen.fields.find((f) => f.key === 'wall')?.def ?? 0.4;
+            const wallMatch = /最小壁厚[^：]*：\s*([\d.]+)/.exec(txt);
+            const measuredWall = wallMatch ? Number(wallMatch[1]) : null;
+            ws.wallNote = measuredWall != null
+              ? (measuredWall >= wall
+                ? `壁厚判定：实测 ${measuredWall} mm ≥ 要求 ${wall} mm（合格）`
+                : `壁厚判定：实测 ${measuredWall} mm < 要求 ${wall} mm（不合格）`)
+              : `壁厚要求 ${wall} mm（制造检查输出未含 medial 壁厚字段，仅展示原始报告）`;
+            // 水密预检：导出门矩阵实测（Antigravity 返工 #3）
+            const sel = ws.selected >= 0 ? ws.candidates[ws.selected] : null;
+            if (sel) {
+              const matrix = getExportGateMatrix();
+              const kKey = String(3); // 采用绑定 periods=3 与 Pareto 卡一致
+              const fam = matrix.families[String(sel.point.type)];
+              const passes = fam?.passByK[kKey] === true || fam?.passAllK === true;
+              ws.watertightOk = passes;
+              ws.watertightNote = passes
+                ? `水密预判：${sel.point.type} k=3 在导出门矩阵实测通过（${matrix.generatedAt}，RES_CAP_HD=${matrix.resCapHd}）`
+                : `水密预判：${sel.point.type} k=3 未通过导出门矩阵（${matrix.generatedAt} 实测）`;
+              if (!passes) {
+                ws.recLines = buildExportBlockRecommendations({ type: String(sel.point.type), cellSize: 3 });
+              }
+            } else {
+              ws.watertightNote = '未选定候选，无法做矩阵水密预判';
+              ws.watertightOk = false;
+            }
+            renderStep(ws, body, deps);
             syncStepChrome(ws);
             btn.disabled = false; btn.textContent = '重新检查';
           } else if (Date.now() - t0 < 120000) {
@@ -213,7 +289,7 @@ function renderStep(ws: WizardState, body: HTMLElement): void {
           } else {
             ws.mfgReport = '制造检查超时未返回结果';
             ws.mfgOk = false;
-            renderStep(ws, body);
+            renderStep(ws, body, deps);
             btn.disabled = false; btn.textContent = '重试';
           }
         };
@@ -221,45 +297,38 @@ function renderStep(ws: WizardState, body: HTMLElement): void {
       } else {
         ws.mfgReport = '制造检查入口未找到';
         ws.mfgOk = false;
-        renderStep(ws, body);
+        renderStep(ws, body, deps);
         btn.disabled = false; btn.textContent = '重试';
       }
     });
     body.appendChild(btn);
     if (ws.mfgReport) {
       body.insertAdjacentHTML('beforeend', `<div class="wcheck-row ${ws.mfgOk ? 'ok' : 'fail'}" style="white-space:pre-wrap;margin-top:12px">${ws.mfgReport}</div>`);
-      body.insertAdjacentHTML('beforeend', `<div class="wcheck-row ${ws.mfgOk ? 'ok' : 'warn'}" style="margin-top:6px">${ws.exportNote}</div>`);
-      if (!ws.mfgOk) {
-        body.insertAdjacentHTML('beforeend', '<div class="wcheck-row warn" style="margin-top:6px">程序化建议：降低孔隙率 5pp 或更换 gyroid/diamond（薄壁自触族常见于高孔隙×高周期），或降低周期数 k=2 后重试。</div>');
-      }
+    }
+    if (ws.wallNote) {
+      body.insertAdjacentHTML('beforeend', `<div class="wcheck-row ${/合格/.test(ws.wallNote) ? 'ok' : 'warn'}" style="margin-top:6px">${ws.wallNote}</div>`);
+    }
+    if (ws.watertightNote) {
+      body.insertAdjacentHTML('beforeend', `<div class="wcheck-row ${ws.watertightOk ? 'ok' : 'warn'}" style="margin-top:6px">${ws.watertightNote}</div>`);
+    }
+    for (const rec of ws.recLines) {
+      body.insertAdjacentHTML('beforeend', `<div class="wcheck-row warn" style="margin-top:4px">${rec}</div>`);
     }
   } else if (ws.step === 4) {
     const info = document.createElement('div');
     const c = ws.selected >= 0 ? ws.candidates[ws.selected] : null;
     info.innerHTML = c
-      ? `<p class="wizard-sub">交付包将包含当前设计（<b>${c.point.type}</b> · p=${(c.point.porosity * 100).toFixed(0)}% · 单胞 ${c.point.cellSize}mm）的水密 STL + 工程摘要。点击下方按钮走主界面导出链路（含水密门）。</p>`
+      ? `<p class="wizard-sub">交付包将包含当前设计（<b>${c.point.type}</b> · p=${(c.point.porosity * 100).toFixed(0)}% · 单胞 ${c.point.cellSize}mm）的水密 STL + 工程摘要 + 设计溯源 JSON。点击下方按钮触发 <b>handleExport('pkg')</b> 真交付包导出（含水密审计门）。</p>`
       : '<p class="wizard-sub">尚未选定候选。请回到第 ② 步选择一个候选后再导出。</p>';
     body.appendChild(info);
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'wbtn primary'; btn.textContent = '一键导出交付包';
     btn.disabled = !c;
     btn.addEventListener('click', () => {
-      // 走主界面导出中心（真 handleExport 路径，含水密门与 RES_CAP 拦截）
-      const exportBtn = document.querySelector<HTMLElement>('#btn-export-stl, #btn-export, [data-export="stl"]');
-      if (exportBtn) {
-        exportBtn.click();
-        ws.exportNote = '已触发主界面导出链路（含水密审计门）。若被分辨率帽拦截，可在拦截卡片上选择可用分辨率。';
-      } else {
-        // 回退：尝试全局 handleExport
-        const w = window as unknown as { handleExport?: (fmt: string) => Promise<void> };
-        if (typeof w.handleExport === 'function') {
-          void w.handleExport('stl');
-          ws.exportNote = '已调用 handleExport(stl)。';
-        } else {
-          ws.exportNote = '未找到导出入口，请在主界面「导出中心」手动导出。';
-        }
-      }
-      renderStep(ws, body);
+      // 真交付包导出：deps 注入，关闭遮罩不挡 #block-card 拦截卡（Antigravity 返工 #2）
+      deps.exportPackage();
+      ws.exportNote = '已触发 handleExport(pkg) 交付包导出（含水密审计门与分辨率帽拦截卡）。';
+      renderStep(ws, body, deps);
     });
     body.appendChild(btn);
     if (ws.exportNote) body.insertAdjacentHTML('beforeend', `<div class="wcheck-row ok" style="margin-top:12px">${ws.exportNote}</div>`);
@@ -282,7 +351,6 @@ function syncStepChrome(ws: WizardState): void {
   if (next) {
     next.textContent = ws.step >= 4 ? '关闭' : '下一步';
     if (ws.step === 2) next.disabled = ws.selected < 0;
-    else if (ws.step === 4) next.disabled = false;
     else next.disabled = false;
   }
 }
@@ -293,7 +361,7 @@ function closeWizard(): void {
   el('wizard-overlay')?.classList.remove('show');
 }
 
-export function bindWizard(): void {
+export function bindWizard(deps: WizardDeps): void {
   const openBtn = el('btn-wizard');
   const overlay = el('wizard-overlay');
   const body = el('wizard-body');
@@ -301,42 +369,60 @@ export function bindWizard(): void {
   wiz = {
     step: 1, scenId: 'bone',
     values: Object.fromEntries(SCENARIOS[0].fields.map((f) => [f.key, f.def])),
-    candidates: [], selected: -1, mfgReport: '', mfgOk: false, exportNote: '',
+    candidates: [], selected: -1,
+    mfgReport: '', mfgOk: false,
+    watertightNote: '', watertightOk: false, wallNote: '',
+    recLines: [], exportNote: '',
   };
   const open = () => {
     overlay.classList.add('show');
-    renderStep(wiz!, body);
+    renderStep(wiz!, body, deps);
     syncStepChrome(wiz!);
   };
   openBtn.addEventListener('click', open);
   el('wizard-close')?.addEventListener('click', closeWizard);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) closeWizard(); });
+  // Esc 关闭向导（Antigravity 返工 #4）
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && overlay.classList.contains('show')) closeWizard();
+  });
   el('wiz-prev')?.addEventListener('click', () => {
-    if (wiz && wiz.step > 1) { wiz.step--; renderStep(wiz, body); syncStepChrome(wiz); }
+    if (wiz && wiz.step > 1) {
+      wiz.step--;
+      // 进入第 3 步前确保候选状态已写回并完成重建（Antigravity 返工 #1）
+      if (wiz.step === 3 && wiz.selected >= 0) {
+        const scen = SCENARIOS.find((s) => s.id === wiz!.scenId) ?? SCENARIOS[0];
+        deps.applyCandidate(candidateToPatch(scen, wiz.candidates[wiz.selected].point, wiz.values));
+      }
+      renderStep(wiz, body, deps);
+      syncStepChrome(wiz);
+    }
   });
   el('wiz-next')?.addEventListener('click', () => {
     if (!wiz) return;
     if (wiz.step >= 4) { closeWizard(); return; }
     wiz.step++;
-    renderStep(wiz, body);
+    // 进入第 3 步前确保候选状态已写回并完成重建（Antigravity 返工 #1）
+    if (wiz.step === 3 && wiz.selected >= 0) {
+      const scen = SCENARIOS.find((s) => s.id === wiz!.scenId) ?? SCENARIOS[0];
+      deps.applyCandidate(candidateToPatch(scen, wiz.candidates[wiz.selected].point, wiz.values));
+    }
+    renderStep(wiz, body, deps);
     syncStepChrome(wiz);
   });
 }
 
 /** 研究实验室开关 + 折叠面板 JS 点击自动展开（E2E 兼容红线） */
 export function bindTierChrome(): void {
-  // 研究实验室开关
   const labToggle = el('lab-toggle');
   const rail = document.querySelector<HTMLElement>('.panel.controls');
   labToggle?.addEventListener('click', () => {
     const on = labToggle.getAttribute('aria-pressed') !== 'true';
     labToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
     rail?.classList.toggle('lab-open', on);
-    // 同步 group-more 计数
     document.dispatchEvent(new CustomEvent('tpms:lab-toggle', { detail: { on } }));
   });
 
-  // 捕获阶段：任何 JS 点击落入隐藏/折叠面板时自动展开（Playwright evaluate .click() 兼容）
   document.addEventListener('click', (e) => {
     const t = e.target as HTMLElement | null;
     if (!t || !t.closest) return;
@@ -345,7 +431,6 @@ export function bindTierChrome(): void {
       sect.open = true;
       sect.classList.add('sect-revealed');
     }
-    // lab 层：点击即揭示
     const labSect = t.closest<HTMLElement>('.sect[data-tier="lab"]');
     if (labSect && rail) {
       labSect.classList.add('sect-revealed');
@@ -354,7 +439,6 @@ export function bindTierChrome(): void {
         labToggle?.setAttribute('aria-pressed', 'true');
       }
     }
-    // advanced 层在 compact 下也需揭示
     const advSect = t.closest<HTMLElement>('.sect[data-tier="advanced"]');
     if (advSect) advSect.classList.add('sect-revealed');
   }, true);

@@ -869,7 +869,27 @@ function bindTaskFlowCard(): void {
   refreshTaskFlow();
 }
 bindTaskFlowCard();
-bindWizard();
+bindWizard({
+  applyCandidate: (patch) => {
+    setState(patch);
+    syncUI(getState());
+    { const sb = getState(); updateBadges(sb.type, sb.model, sb.material, sb.structureMode); }
+    updateStructureDesc(getState().structureMode);
+    scheduleRebuild(false);
+  },
+  exportPackage: () => {
+    const ov = document.getElementById('wizard-overlay');
+    ov?.classList.remove('show');
+    // 点击导出菜单内「交付包」项——走 .xm-item handler → handleExport('pkg') 真路径
+    const pkgItem = document.querySelector<HTMLElement>('.xm-item[data-export="pkg"]');
+    if (pkgItem) {
+      pkgItem.click();
+    } else {
+      void handleExport('pkg');
+    }
+  },
+  flashToast,
+});
 bindTierChrome();
 
 // ── 侧栏精简/完整模式切换 + 快速检索过滤 ──
