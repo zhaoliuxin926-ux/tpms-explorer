@@ -591,7 +591,9 @@ check('脚本: 公式频率乘 kk（周期数不丢失）', /kk\s*=\s*cell_size/
 check('脚本: shell 壳厚由孔隙率二分（非 thickness）', /count_shell/.test(scriptSrc) && /target_solid/.test(scriptSrc));
 // 批十四 P1-03：物理总宽拆 width_mm（cell_size 保留频率语义；legacy 等值）
 check('脚本: 网格坐标输出 mm（width_mm 物理总宽）', /origin=\(-width_mm\/2/.test(scriptSrc) && /width_mm\/\(N-1\)/.test(scriptSrc));
-const mainSrc = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf-8');
+// M2 后 HD/导出路径在 export-controller.ts：静态契约断言扫 main+controller 合集
+const mainSrc = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf-8')
+  + readFileSync(join(PLATFORM, 'src/controllers/export-controller.ts'), 'utf-8');
 check('脚本: pyvista 用 ImageData + point_data（0.44+ API）', scriptSrc.includes('pv.ImageData(dimensions=V.shape') && scriptSrc.includes("point_data['values']"), 'UniformGrid 已在 0.48 移除，cell_data 会 TypeError');
 check('脚本: 插值标识符走 safeId（注入纵深防御）', scriptSrc.includes('function safeId'));
 check('脚本: hybrid B 场权重与平台同源', /weights_b = \[\$\{state\.weights/.test(scriptSrc), '平台 B 场复用主权重，脚本用默认权重会在调权重后变成不同曲面');

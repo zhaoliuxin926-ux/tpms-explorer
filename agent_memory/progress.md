@@ -1,8 +1,8 @@
 # progress — 当前任务进度
 
-> ## 🔖 新会话开工指引（2026-12-08 M0 基线合流版 · 精进与桌面应用化开工）
+> ## 🔖 新会话开工指引（2026-12-09 M4 精进与桌面应用化收官版）
 >
-> - **仓库态**：HEAD `ecb67af`（12-02 交接版）+ 本机 11-28 导出门矩阵 JSON 化与 12-08 交互体验升级合流中（M0 基线合流与仓库止血）；v1.3.0 正式发布（tag v9.5.0）；**11-29~30 收官四批**：残留销账批 7d7d722 → EXPL 塑性段三点实跑 d100e20 → 计划队列 ffcbe58 → B1 T 敏感性闭环 fc170ed → E5b 水位守卫 mock 通道豁免修复 e94226b（macOS CI 三犯根因），**50 门 CI 三平台与 Pages 全绿**（每次提交后均经权威复取 `gh run view --json conclusion`，不信守望退出码单源）。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`（M0→M4，MiMo 执行/Antigravity 验收）。
+> - **仓库态**：M0→M4 全程完成（`plans/2026-12-08_精进与桌面应用化执行计划书.md`，MiMo 执行 / Antigravity 逐关验收）；本地 commit 链 `9303ee6(M0)→4f8ddb8(M0测试止血)→ebde129(M1)→7368e38(M1返工)→227d8a8(M2)→f577d1f(M3)→468be7d(M3返工)→M4收官`；v1.3.0 正式发布（tag v9.5.0）；**11-29~30 收官四批**：残留销账批 7d7d722 → EXPL 塑性段三点实跑 d100e20 → 计划队列 ffcbe58 → B1 T 敏感性闭环 fc170ed → E5b 水位守卫 mock 通道豁免修复 e94226b（macOS CI 三犯根因），**50 门 CI 三平台与 Pages 全绿**（每次提交后均经权威复取 `gh run view --json conclusion`，不信守望退出码单源）。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`（M0→M4，MiMo 执行/Antigravity 验收）。
 >
 > ### 各线终态（五线全绿或自持）
 >
@@ -55,6 +55,12 @@
 > - **11-29 深夜~11-30**：计划队列重排（ffcbe58）→ EXPL 第三点 p60 收官（d100e20：全程 45% 零截断、Rp0.2 +9.4% 带内→维持不升档、−17% E\* 判决=旧粗曲线口径 artifact、Explicit E\* 律降级历史口径）→ B1 T 敏感性闭环（fc170ed：T=10/20ms 漂移 <2%，"T=5ms 口径稳定"成立；密实化失稳启动随 T 变长提前=新观察未深究）→ macOS llm_provider_selftest 三犯根因修复（e94226b：E5b 水位守卫误熔断 mock 通道→豁免+selftest 兜底，三平台绿）；**12-02 交接勘误**：队列 B3「逆设计 2.70×」销账（11-01 已修）+B2 对照口径修正（EXPL 同口径）+新增 A0/A1（旧→新同点对照与旧口径复跑判别点）
 > - **11-28**：**导出门矩阵 JSON 化收口**（`export_gate_matrix_probe.mjs` 390 案实测矩阵落盘 `tpms/.verify/export_gate_matrix.json`+`src/core/export-gate-matrix.json`，`export-gate-recs.ts` 派生推荐接入 `main.ts`，`mesh_audit.mjs` 新增 `export_gate_recs_contract` 断言，`index.html` `#cell-size` 提示精简与 `孔原率→孔隙率` 错字修正）+`sim/p2_extract_csv.py` `--w` 缺失与悬空参数值守卫
 > - **12-08**：**交互体验升级**（`gestures.ts` 触控/拖拽手势+`shortcuts.ts` 键盘快捷键+`heavy-sim-bridge.ts`/`heavy-sim-worker.ts` 重仿真 Web Worker 桥，接入 `main.ts`/`three-setup.ts`/`index.html`/`harness.html`）+**精进与桌面应用化执行计划书**落盘（`plans/2026-12-08_精进与桌面应用化执行计划书.md`，M0→M4）
+> - **12-08~09 M0→M4 精进与桌面应用化收官**（实测数字，不夸大）：
+>   - **M0 基线合流**：`origin/main ecb67af` 合入 + 测试遗留 STL 止血（`os.tmpdir()` 定向，复跑后仓库根/`.verify` 游离 `.stl` = 0）。
+>   - **M1 产品减法**：31 面板三级信息架构（Tier1 核心工作台 / Tier2 进阶折叠 / Tier3 研究实验室开关+诚实徽标）+「3 分钟场景向导」四步（骨支架 / ISO 13314 试样 / 流体换热芯）；门禁 `selector 64`、`fix_check 30`、`card_smoke 19`、`harness_ui 38`、`ui_mobile 4` 全绿。
+>   - **M2 内核做精**：`calibrated-benchmarks.ts` 单源反哺前端（T4 EXPL 三点 E*/Rp0.2/平台 + 流体 T3/T4 双解 K=0.11515 mm²、β 带 500–583、WSS 29.4%）三处 `cal-band` 展示；`main.ts` **7187→4493 行**（export/agent-NL/sim/sidebar/wizard 控制器拆分 + `ExportDeps`/`AgentDeps` 注入）；`baseGeo` 单源修复（此前 main 与 app-context 双份）；`probe_fp_invariants` **88/88**。
+>   - **M3 桌面应用化**：`src/platform/runtime-adapter.ts` 一源双端 + `desktop/` Electron 壳（`contextIsolation`+`sandbox` 白名单 IPC）；`.tpmsproj` 原生保存/重开、导出归档 `exports/`、浏览器 128 帽拦截卡一键「本机高清引擎」CLI R96 产水密 STL（实测 diamond k5 **24,796,284 字节**）、工具链探测（本机 Python 3.14.6+Gmsh 4.15.2 绿，ABAQUS/OF/COMSOL 灰）、菜单 harness↔explorer 双切；Antigravity 返工后桌面冒烟 **14/14**。
+>   - **M4 终局**：QUICKSTART 补桌面章节；完整 **50 门 CI** + `probe_fp_invariants 88/88` + 桌面冒烟 14/14 + `guard 2/2` + `docs_consistency 349/349` 实跑见交工报告。
 >
 > ## 详细历史
 >

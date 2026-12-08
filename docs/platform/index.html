@@ -315,6 +315,11 @@
   }
   .wizard-close:hover{background:rgba(15,23,42,0.08);color:var(--ink)}
 
+  /* 本机工具链（桌面版）：独立于 .sect，不计入 ui_jump 分组计数契约 */
+  .toolchain-panel{margin:8px 0;padding:0;border:1px solid rgba(8,145,178,0.18);border-radius:10px;background:rgba(8,145,178,0.04)}
+  .toolchain-panel > summary{cursor:pointer;list-style:none;padding:8px 10px;font-size:.72rem;font-weight:700}
+  .toolchain-panel[open] > summary{border-bottom:1px solid rgba(8,145,178,0.16)}
+
   /* 场景向导 · 暗色对比度（Antigravity 预审：.wizard-card 内浅色硬编码在 dark 下不可读） */
   :root[data-theme="dark"] .wizard-card{
     background:var(--panel-solid,#111827);border-color:rgba(255,255,255,0.12);
@@ -2008,7 +2013,7 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect" data-tier="advanced" id="sect-toolchain" style="display:none">
+      <details class="toolchain-panel" id="sect-toolchain" style="display:none">
         <summary class="sect-h">本机工具链（桌面版）</summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr">

@@ -56,6 +56,34 @@ node tpms/agent/llm-agent.mjs --provider mock --dry-run --json "孔隙率 75% �
 # 真实模型（智谱走 OpenAI 兼容）：--provider openai --model glm-5.3-flash（TPMS_LLM_* 见 tpms/README）
 ```
 
+## 桌面应用（Desktop，一源双端）
+
+Web 静态版与桌面版共享同一前端；桌面端额外提供原生工程闭环与本机求解通道。
+
+**开发态启动**（需先在 `tpms/tpms-platform` 构建过前端，或直接用已同步的 `docs/platform`）：
+
+```bash
+cd desktop && npm install && npm run desktop:dev
+```
+
+**免安装绿色版**（产出可双击目录）：
+
+```bash
+cd desktop && npm run desktop:build:dir
+# → desktop/release/win-unpacked/TPMS Explorer.exe
+```
+
+**桌面专属能力**：
+
+- `.tpmsproj` 原生保存 / 重开（`Ctrl+S` 原地覆盖保存，标题栏未保存 `*` 标记）
+- 导出自动归档到当前工程目录 `exports/`（无工程时落到「文档/TPMS Exports」）
+- 浏览器 128 分辨率帽拦截时，拦截卡一键「本机高清引擎导出（CLI R96–R128）」——经本地
+  `tpms/agent/tpms.mjs` 产水密 STL 写入工程目录
+- 本机工具链探测（Python / Gmsh / ABAQUS / OpenFOAM / COMSOL）与 `cae-daemon` 启停
+- 菜单「视图」在工程探索器与 AI/CAE 驾驶舱（`harness.html`）间双向切换
+
+安全口径：`contextIsolation` + `sandbox`，白名单 IPC；子进程一律参数数组 `shell:false`。
+
 ## 验收自检（约 1 分钟）
 
 ```bash
