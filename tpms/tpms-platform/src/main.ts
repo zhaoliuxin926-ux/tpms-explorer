@@ -69,6 +69,7 @@ import { DEFAULT_STATE } from './types';
 import { BoundingBoxAnnotation } from './measure/bounding-box-annotation';
 import { CaliperTool } from './measure/caliper';
 import { exportSliceSVG } from './measure/svg-slice-exporter';
+import { bindWizard, bindTierChrome } from './ui/wizard-controller';
 import {
   updateFormulaDisplay,
   updateTips,
@@ -868,6 +869,8 @@ function bindTaskFlowCard(): void {
   refreshTaskFlow();
 }
 bindTaskFlowCard();
+bindWizard();
+bindTierChrome();
 
 // ── 侧栏精简/完整模式切换 + 快速检索过滤 ──
 function bindSidebarSearchAndMode(): void {

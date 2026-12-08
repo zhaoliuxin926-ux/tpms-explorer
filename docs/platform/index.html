@@ -197,6 +197,125 @@
   .group-more-btn:hover{background:rgba(8,145,178,0.10);border-color:var(--accent)}
   .panel.controls.mode-compact:not(.searching) .group-more-btn.has-hidden{display:block}
 
+  /* ═══ M1 三级信息架构：徽标 + 研究实验室开关 + 场景向导入口 ═══ */
+  .tier-badge{
+    display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;
+    font-size:.58rem;font-weight:700;letter-spacing:.3px;vertical-align:middle;
+    line-height:1.5;pointer-events:none;user-select:none;
+  }
+  .badge-eng{background:rgba(16,185,129,0.14);color:#047857;border:1px solid rgba(16,185,129,0.32)}
+  .badge-lab{background:rgba(245,158,11,0.14);color:#b45309;border:1px solid rgba(245,158,11,0.32)}
+  :root[data-theme="dark"] .badge-eng{background:rgba(52,211,153,0.16);color:#6ee7b7;border-color:rgba(52,211,153,0.30)}
+  :root[data-theme="dark"] .badge-lab{background:rgba(251,191,36,0.16);color:#fcd34d;border-color:rgba(251,191,36,0.30)}
+
+  .lab-gate{margin:10px 0 4px;padding:8px;border-radius:10px;
+    border:1px dashed rgba(245,158,11,0.35);background:rgba(245,158,11,0.05)}
+  .lab-toggle{
+    display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border-radius:8px;
+    border:1px solid rgba(245,158,11,0.30);background:rgba(245,158,11,0.08);
+    color:var(--ink);cursor:pointer;transition:all .16s var(--ease-out);
+  }
+  .lab-toggle:hover{background:rgba(245,158,11,0.14);border-color:rgba(245,158,11,0.5)}
+  .lab-toggle-t{font-size:.72rem;font-weight:700;letter-spacing:.3px}
+  .lab-toggle-n{flex:1;text-align:left;font-size:.62rem;color:var(--ink-3)}
+  .lab-toggle-sw{
+    width:32px;height:18px;border-radius:999px;background:rgba(15,23,42,0.15);
+    position:relative;transition:background .18s;flex-shrink:0;
+  }
+  .lab-toggle-sw::after{
+    content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;
+    background:#fff;transition:transform .18s var(--ease-out);box-shadow:0 1px 3px rgba(0,0,0,0.2);
+  }
+  .lab-toggle[aria-pressed="true"]{background:rgba(245,158,11,0.20);border-color:rgba(245,158,11,0.55)}
+  .lab-toggle[aria-pressed="true"] .lab-toggle-sw{background:rgba(245,158,11,0.75)}
+  .lab-toggle[aria-pressed="true"] .lab-toggle-sw::after{transform:translateX(14px)}
+  .lab-hint{margin-top:5px;font-size:.58rem;color:var(--ink-3);line-height:1.45}
+  :root[data-theme="dark"] .lab-toggle{border-color:rgba(251,191,36,0.30);background:rgba(251,191,36,0.08);color:#e2e8f0}
+  :root[data-theme="dark"] .lab-toggle:hover{background:rgba(251,191,36,0.14)}
+  :root[data-theme="dark"] .lab-toggle-sw{background:rgba(255,255,255,0.15)}
+
+  .wizard-entry{
+    margin-left:8px;padding:6px 12px;border-radius:8px;cursor:pointer;
+    border:1px solid rgba(8,145,178,0.40);background:rgba(8,145,178,0.10);
+    color:var(--accent-d);font-size:.72rem;font-weight:700;letter-spacing:.3px;
+    transition:all .16s var(--ease-out);white-space:nowrap;
+  }
+  .wizard-entry:hover{background:rgba(8,145,178,0.18);border-color:var(--accent);transform:translateY(-1px)}
+  :root[data-theme="dark"] .wizard-entry{border-color:rgba(56,189,248,0.40);background:rgba(56,189,248,0.12);color:var(--accent-3)}
+
+  /* 核心工作台（compact）：lab 层默认收纳；advanced 折叠可经 group-more 揭示 */
+  .panel.controls.mode-compact .sect[data-tier="lab"]:not(.sect-revealed){display:none}
+  .panel.controls.mode-compact.lab-open .sect[data-tier="lab"]{display:block}
+
+  /* 场景向导模态 */
+  .wizard-overlay{
+    position:fixed;inset:0;z-index:120;display:none;align-items:center;justify-content:center;
+    background:rgba(8,14,26,0.52);backdrop-filter:blur(6px);
+  }
+  .wizard-overlay.show{display:flex}
+  .wizard-card{
+    width:min(860px,94vw);max-height:88vh;overflow:auto;border-radius:16px;
+    background:var(--card,#fff);border:1px solid rgba(15,23,42,0.10);
+    box-shadow:0 24px 64px rgba(2,6,23,0.28);padding:22px 24px 18px;
+  }
+  .wizard-title{font-size:1.05rem;font-weight:800;letter-spacing:.2px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+  .wizard-sub{font-size:.78rem;color:var(--ink-3);margin:0 0 14px;line-height:1.55}
+  .wizard-steps{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+  .wstep{
+    flex:1;min-width:120px;padding:8px 10px;border-radius:9px;border:1px solid rgba(15,23,42,0.10);
+    background:rgba(15,23,42,0.03);font-size:.7rem;font-weight:700;color:var(--ink-3);
+    display:flex;align-items:center;gap:6px;
+  }
+  .wstep.active{border-color:rgba(8,145,178,0.5);background:rgba(8,145,178,0.10);color:var(--accent-d)}
+  .wstep.done{border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.10);color:#047857}
+  .wizard-body{min-height:220px}
+  .wizard-actions{display:flex;justify-content:space-between;gap:10px;margin-top:16px;padding-top:12px;border-top:1px solid rgba(15,23,42,0.08)}
+  .wbtn{
+    padding:9px 18px;border-radius:9px;font-size:.8rem;font-weight:700;cursor:pointer;
+    border:1px solid rgba(15,23,42,0.14);background:rgba(15,23,42,0.04);color:var(--ink);
+    transition:all .15s var(--ease-out);
+  }
+  .wbtn:hover{background:rgba(15,23,42,0.08)}
+  .wbtn.primary{background:var(--accent,#0891b2);border-color:transparent;color:#fff}
+  .wbtn.primary:hover{filter:brightness(1.08)}
+  .wbtn:disabled{opacity:.45;cursor:not-allowed}
+  .wizard-scenarios{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+  .wscen{
+    padding:14px;border-radius:11px;border:1.5px solid rgba(15,23,42,0.10);cursor:pointer;
+    background:rgba(15,23,42,0.02);transition:all .16s var(--ease-out);text-align:left;
+  }
+  .wscen:hover{border-color:rgba(8,145,178,0.4);background:rgba(8,145,178,0.06)}
+  .wscen.active{border-color:var(--accent,#0891b2);background:rgba(8,145,178,0.10);box-shadow:0 0 0 1px rgba(8,145,178,0.3)}
+  .wscen h4{margin:0 0 6px;font-size:.82rem;font-weight:800}
+  .wscen p{margin:0;font-size:.68rem;color:var(--ink-3);line-height:1.5}
+  .wfield{margin-bottom:12px}
+  .wfield label{display:block;font-size:.7rem;font-weight:700;margin-bottom:4px;color:var(--slate-700)}
+  .wfield input,.wfield select{
+    width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(15,23,42,0.14);
+    background:rgba(255,255,255,0.8);font-size:.8rem;color:var(--ink);
+  }
+  .wcand-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+  .wcand{
+    padding:12px;border-radius:10px;border:1.5px solid rgba(15,23,42,0.10);cursor:pointer;
+    background:rgba(15,23,42,0.02);transition:all .16s var(--ease-out);
+  }
+  .wcand:hover{border-color:rgba(8,145,178,0.4)}
+  .wcand.active{border-color:var(--accent,#0891b2);background:rgba(8,145,178,0.10)}
+  .wcand h5{margin:0 0 6px;font-size:.78rem;font-weight:800}
+  .wcand .wmetric{font-size:.68rem;color:var(--ink-3);line-height:1.6}
+  .wcand .wmetric b{color:var(--ink);font-variant-numeric:tabular-nums}
+  .wcheck-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;margin-bottom:6px;font-size:.75rem}
+  .wcheck-row.ok{background:rgba(16,185,129,0.10);color:#047857}
+  .wcheck-row.fail{background:rgba(239,68,68,0.10);color:#b91c1c}
+  .wcheck-row.warn{background:rgba(245,158,11,0.10);color:#b45309}
+  .wizard-close{
+    position:absolute;top:14px;right:16px;width:30px;height:30px;border-radius:8px;
+    border:1px solid rgba(15,23,42,0.12);background:rgba(15,23,42,0.04);cursor:pointer;
+    font-size:1rem;line-height:1;color:var(--ink-3);
+  }
+  .wizard-close:hover{background:rgba(15,23,42,0.08);color:var(--ink)}
+
+
   /* ═══ 批五 任务流卡：设计→候选→制造检查→导出→试验分析 连续入口 ═══ */
   .taskflow{margin:0 0 10px;padding:8px 8px;background:rgba(8,145,178,0.04);
     border:1px solid rgba(8,145,178,0.16);border-radius:10px}
@@ -1023,7 +1142,7 @@ window.addEventListener('error', function(e) {
   }
 }, true);
 </script>
-  <script type="module" crossorigin src="./assets/index-Xtja35G6.js"></script>
+  <script type="module" crossorigin src="./assets/index-C0XTrwjX.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-DK3Fl9T5.js">
   <link rel="modulepreload" crossorigin href="./assets/gibson-ashby-CfdDFGgz.js">
   <link rel="modulepreload" crossorigin href="./assets/inverse-design-B5GZY3TP.js">
@@ -1173,9 +1292,10 @@ window.addEventListener('error', function(e) {
       </nav>
       <div class="ctrl-toolbar" id="ctrl-toolbar">
         <div class="mode-switch" id="sidebar-mode-switch" role="group" aria-label="界面视图模式">
-          <button type="button" class="mode-opt" data-view-mode="compact" aria-pressed="false" title="聚焦常用构型、制造检查、导出与隐函数面板">精简设计 <span class="m-cnt">10</span></button>
-          <button type="button" class="mode-opt active" data-view-mode="full" aria-pressed="true" title="展开全部 31 项工程与科研仿真面板">完整工程 <span class="m-cnt">31</span></button>
+          <button type="button" class="mode-opt" data-view-mode="compact" aria-pressed="false" title="聚焦核心工程链路：构型→Pareto→制造检查→导出，进阶几何折叠，研究实验室收纳">核心工作台 <span class="m-cnt">14</span></button>
+          <button type="button" class="mode-opt active" data-view-mode="full" aria-pressed="true" title="展开全部 31 项工程与科研仿真面板">完整工程态 <span class="m-cnt">31</span></button>
         </div>
+        <button type="button" id="btn-wizard" class="wizard-entry" title="3 分钟场景向导：骨科支架 / 压缩试样 / 换热多孔芯，四步走完设计到交付">场景向导</button>
         <div class="search-wrap">
           <svg class="s-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           <input type="search" id="sidebar-search" placeholder="快速搜索功能或参数…" aria-label="快速搜索功能或参数" autocomplete="off">
@@ -1240,8 +1360,8 @@ window.addEventListener('error', function(e) {
         <div class="field-note" style="margin-top:8px">一次性 MT 构型（径向梯度 / 双族分区）入口：<a href="#" id="jump-engview" style="color:#4fc3f7">径向梯度 M(r) · 双族分区 region ›</a></div>
       </details>
 
-      <details class="sect" id="sect-gallery">
-        <summary class="sect-h">26 族画廊（同参数对比）</summary>
+      <details class="sect" id="sect-gallery" data-tier="core">
+        <summary class="sect-h">26 族画廊（同参数对比）<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <button class="opt" id="btn-gallery-gen" style="width:100%">生成族画廊<span class="o-sub">R24 缩略 · 零等值面+各族默认权重 · k=2</span></button>
           <div class="field-note" id="gallery-note">一屏对比 26 族形态差异；点击缩略图将该族写回主视图。每族渲染零等值面 + 该族默认权重（教科书形态，孔隙率差异如实呈现——不按目标孔隙率对齐；桁架杆径由默认权重 w₀=0.25 承载）。逐族后台重建（R24），约 3-8 秒。</div>
@@ -1249,7 +1369,7 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">渐变支架（C1）</summary>
         <div class="field">
           <div class="lbl"><span>渐变等值场</span><span class="val" id="iso-grad-value">关闭</span></div>
@@ -1338,7 +1458,7 @@ window.addEventListener('error', function(e) {
         <div class="model-desc" id="model-desc"></div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">空间梯度</summary>
         <div class="opt-row">
           <button class="opt active" data-gradient="z">Z 轴渐变<span class="o-sub">Z Gradient</span></button>
@@ -1348,7 +1468,7 @@ window.addEventListener('error', function(e) {
         <div class="model-desc" id="gradient-desc">Z 轴梯度：沿 Z 轴方向厚度连续变化，底部致密顶部疏松，适合骨支架承重设计。</div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">多相混合拓扑 (Hybrid TPMS)</summary>
         <div class="field">
           <div class="lbl"><span>启用混合（主曲面 = 当前类型 Type A）</span><label class="toggle"><input type="checkbox" id="hybrid-enabled"><span class="toggle-track"></span></label></div>
@@ -1403,7 +1523,7 @@ window.addEventListener('error', function(e) {
         <div class="model-desc" id="hybrid-desc">多相混合：两种 TPMS 曲面沿所选过渡方向以 Sigmoid/线性权重连续融合（Type A = 当前曲面类型，Type B 如上选择）。开启后自动推荐「场权重」着色直观呈现过渡带。</div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">空间映射 (Manifold)</summary>
         <div class="field">
           <div class="lbl"><span>映射类型</span></div>
@@ -1417,8 +1537,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">应力场引导 (Stress-Driven)</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">应力场引导 (Stress-Driven)<span class="tier-badge badge-lab">探索算子</span></summary>
         <div class="field">
           <div class="lbl"><span>力学工况</span></div>
           <div class="opt-row" id="stress-row" style="grid-template-columns:1fr 1fr">
@@ -1435,8 +1555,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">多级分形 TPMS (Hierarchical)</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">多级分形 TPMS (Hierarchical)<span class="tier-badge badge-lab">探索算子</span></summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr">
             <button class="opt" id="hier-enabled">启用分级调制<span class="o-sub">F+λ·f(Nx)</span></button>
@@ -1457,8 +1577,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">隐式神经拓扑 (Generative INR)</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">隐式神经拓扑 (Generative INR)<span class="tier-badge badge-lab">探索算子</span></summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr">
             <button class="opt" id="neural-enabled">启用神经场<span class="o-sub">SIREN</span></button>
@@ -1492,8 +1612,8 @@ window.addEventListener('error', function(e) {
       </section>
       <section class="sgroup" id="grp-sim"><div class="sgroup-h" data-target="grp-sim" title="跳转到该组"><span class="t">仿真与评价</span><span class="n">12</span></div>
 
-      <details class="sect">
-        <summary class="sect-h">弹塑性压溃仿真</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">弹塑性压溃仿真<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <div class="field-note">全拉格朗日 StVK + J2 径向返回体素 FEM：位移加载压至 4% 应变，后台 Worker 异步求解（视口保持可交互），视口播放 von Mises 演化（蓝→红），并绘制工程 σ–ε 曲线。门禁 27 守能量漂移 ≤0.5%。</div>
           <button class="opt" id="btn-plasticity" style="width:100%;justify-content:center">▶ 运行弹塑性压溃仿真</button>
@@ -1509,8 +1629,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect" id="sect-expfit">
-        <summary class="sect-h">试验曲线反演</summary>
+      <details class="sect" id="sect-expfit" data-tier="core">
+        <summary class="sect-h">试验曲线反演<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <div class="field-note">万能试验机 CSV/TSV（两列：应变-应力，或位移(mm)-载荷(N)）→ ISO 13314 标定：准弹性模量 / Rp0.2 / 平台应力 / 密实化应变 / 比吸能，Toe 虚拟原点自动补偿，并与当前模型 Gibson-Ashby 预测实时对标。</div>
           <input type="file" id="expfit-file" accept=".csv,.txt,.tsv" style="width:100%;font-size:.68rem;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
@@ -1525,8 +1645,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect" id="sect-simbench">
-        <summary class="sect-h">CAE 仿真工作台</summary>
+      <details class="sect" id="sect-simbench" data-tier="core">
+        <summary class="sect-h">CAE 仿真工作台<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <div class="field-note">当前设计 → Gmsh C3D10 网格 → ABAQUS Static → 契约 CSV → 反演的命令链生成器（终端执行，命令随左侧参数联动）。一期为命令复制形态——纯静态页面无法启动本地软件，环境安装见 ⑤。</div>
           <div class="sb-param" id="simbench-param"></div>
@@ -1567,7 +1687,7 @@ window.addEventListener('error', function(e) {
       </details>
 
       <details class="sect" id="sect-mfg" data-tier="core">
-        <summary class="sect-h">制造几何检查</summary>
+        <summary class="sect-h">制造几何检查<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <div class="field-note">当前设计的体素级制造性：最小壁厚（medial 旋转不变 + 轴向双口径）、主连通域孔喉、封闭孔腔占比、连通性。工艺阈值因设备/材料而异，下方缺省 0.4mm 仅为 FDM 0.4 喷嘴常见工程参考——按实际工艺修改。</div>
           <div class="opt-row two" style="gap:6px;margin-top:4px">
@@ -1579,8 +1699,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">LPBF 打印工艺与残余应力</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">LPBF 打印工艺与残余应力<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <div class="field-note">高斯体热源瞬态热传导 + 固有应力法估算：Ti-6Al-4V， spot 40µm，层深 30µm。评估工艺窗口 / 残余应力 / 翘曲。</div>
           <div class="opt-row two" style="gap:6px">
@@ -1592,8 +1712,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">多轴屈服包络面</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">多轴屈服包络面<span class="tier-badge badge-lab">探索算子</span></summary>
         <div class="field">
           <div class="field-note">主应力空间 (σ₁,σ₂,σ₃) 封闭凸失效包络：Hill-48 各向异性 / Tsai-Wu 拉压不对称 / Gurson 多孔压溃（q=孔隙率）/ Drucker-Prager 圆锥。强度参数由当前结构（相对密度+材料+方向模量）自动推导。</div>
           <select id="yield-criterion" style="width:100%;margin-top:4px;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
@@ -1614,8 +1734,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">声子能带与振动禁带</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">声子能带与振动禁带<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <div class="field-note">Bloch-Floquet 点阵动力学：单胞体素质点 + 26 邻域弹簧（κ 由长波动力矩阵精确标定），沿 Γ-X-M-R-Γ 求解能带色散，识别路径禁带与相对禁带宽度 BG%。</div>
           <button class="opt" id="btn-phonon" style="width:100%;justify-content:center">▶ 计算能带色散</button>
@@ -1624,8 +1744,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">组织长入 0~28 天</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">组织长入 0~28 天<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <div class="field-note">氧准稳态扩散-消耗 + 成骨细胞 Logistic 增殖（低氧门控）+ 骨矿化累积反应-扩散。运行后拖动时间轴播放云图（视口着色）。</div>
           <button class="opt" id="btn-tissue" style="width:100%;justify-content:center">▶ 运行 28 天长入模拟</button>
@@ -1636,8 +1756,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">各向异性模量曲面 (RVE 均质化)</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">各向异性模量曲面 (RVE 均质化)<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <button class="opt" id="btn-rve" style="width:100%">计算方向模量曲面 E(n)</button>
           <canvas id="rve-canvas" width="252" height="126" style="width:100%;margin-top:8px;border-radius:8px;display:none" title="方向杨氏模量 E(n) 球面展开热力图（横轴 φ∈[0,2π] 方位角，纵轴 θ∈[0,π] 极角）"></canvas>
@@ -1645,8 +1765,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">逆向性能求解器 (Inverse Designer)</summary>
+      <details class="sect" data-tier="core">
+        <summary class="sect-h">逆向性能求解器 (Inverse Designer)<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <div class="lbl"><span>目标预设</span></div>
           <select id="inv-preset" style="width:100%;margin-top:4px;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
@@ -1669,8 +1789,8 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <details class="sect">
-        <summary class="sect-h">CT 重构与制造偏差 (Micro-CT)</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">CT 重构与制造偏差 (Micro-CT)<span class="tier-badge badge-lab">演示代理</span></summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr;margin-top:4px">
             <button class="opt" id="btn-ct-demo">生成演示 CT + 偏差分析<span class="o-sub">Otsu+EDT</span></button>
@@ -1681,7 +1801,7 @@ window.addEventListener('error', function(e) {
       </details>
 
       <details class="sect" id="sect-pareto" data-tier="core">
-        <summary class="sect-h">多目标 Pareto 前沿（骨支架三难权衡）</summary>
+        <summary class="sect-h">多目标 Pareto 前沿（骨支架三难权衡）<span class="tier-badge badge-eng">工程验证</span></summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr;margin-top:4px">
             <button class="opt" id="btn-pareto-gen">扫描 26 族 × 参数域<span class="o-sub">解析代理</span></button>
@@ -1720,8 +1840,8 @@ window.addEventListener('error', function(e) {
       </section>
       <section class="sgroup" id="grp-optimize"><div class="sgroup-h" data-target="grp-optimize" title="跳转到该组"><span class="t">主动优化</span><span class="n">1</span></div>
 
-      <details class="sect">
-        <summary class="sect-h">水平集主动拓扑优化</summary>
+      <details class="sect" data-tier="lab">
+        <summary class="sect-h">水平集主动拓扑优化<span class="tier-badge badge-lab">探索算子</span></summary>
         <div class="field">
           <div class="field-note">Hamilton-Jacobi 界面演化 + 拓扑导数敏感度：刚度项（弹性 VM fully-stressed）与流阻项（Darcy |∇p|）加权。以 TPMS 为初始构型，后台 Worker 异步演化（视口可交互），自动增厚高应力支柱、开凿低应力孔道。</div>
           <div class="opt-row two" style="gap:6px">
@@ -1835,7 +1955,7 @@ window.addEventListener('error', function(e) {
         <div class="model-desc" id="engineering-desc">均质模式：整个结构使用同一等值面参数，适合观察标准 TPMS 单元。</div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">GPU 加速 (WebGPU)</summary>
         <div class="field">
           <div class="opt-row" style="grid-template-columns:1fr 1fr">
@@ -1859,7 +1979,7 @@ window.addEventListener('error', function(e) {
         <div class="model-desc" id="coloring-desc">顶点热力图（蓝→白→红）：「场」显示混合权重或壁厚梯度，「高度」按 Z 轴渐变，两种「曲率」为隐函数解析曲率（红正蓝负，饱和于 98% 分位）。场口径需先开启异构混合或梯度双壳。</div>
       </details>
 
-      <details class="sect">
+      <details class="sect" data-tier="advanced">
         <summary class="sect-h">自定义隐函数</summary>
         <div class="field">
           <div class="lbl"><span>启用自定义公式</span><label class="toggle"><input type="checkbox" id="custom-enabled"><span class="toggle-track"></span></label></div>
@@ -1887,6 +2007,15 @@ window.addEventListener('error', function(e) {
       <button type="button" class="group-more-btn" data-reveal-group="grp-view">显示本组高阶工具面板 (+2)</button>
       </section>
 
+      <div class="lab-gate" id="lab-gate">
+        <button type="button" class="lab-toggle" id="lab-toggle" aria-pressed="false" title="展开 11 项研究实验室面板（演示代理 / 探索算子，未经物理实验闭环，仅供探索）">
+          <span class="lab-toggle-t">研究实验室</span>
+          <span class="lab-toggle-n">11 项演示/探索</span>
+          <span class="lab-toggle-sw" aria-hidden="true"></span>
+        </button>
+        <div class="lab-hint">含演示代理与探索算子，近似模型，非工程交付口径</div>
+      </div>
+
     </div>
   </div>
 </div>
@@ -1905,6 +2034,25 @@ window.addEventListener('error', function(e) {
   </div>
 </div>
 <div class="gloss" id="gloss" role="tooltip" aria-hidden="true"><h5><span class="gi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></span><span id="gloss-title"></span></h5><p id="gloss-body"></p></div>
+
+<div class="wizard-overlay" id="wizard-overlay" role="dialog" aria-modal="true" aria-label="3 分钟场景向导">
+  <div class="wizard-card" id="wizard-card" style="position:relative">
+    <button type="button" class="wizard-close" id="wizard-close" aria-label="关闭向导">×</button>
+    <h2 class="wizard-title">3 分钟场景向导 <span class="tier-badge badge-eng">工程验证</span></h2>
+    <p class="wizard-sub">选一个真实工程场景，填 3 项指标，自动跑 Pareto 候选 → 制造检查 → 导出交付包。全程接真实内核，非演示数据。</p>
+    <div class="wizard-steps" id="wizard-steps">
+      <div class="wstep active" data-wstep="1"><span>①</span> 场景与指标</div>
+      <div class="wstep" data-wstep="2"><span>②</span> 候选对比</div>
+      <div class="wstep" data-wstep="3"><span>③</span> 制造预检</div>
+      <div class="wstep" data-wstep="4"><span>④</span> 导出交付</div>
+    </div>
+    <div class="wizard-body" id="wizard-body"></div>
+    <div class="wizard-actions">
+      <button type="button" class="wbtn" id="wiz-prev">上一步</button>
+      <button type="button" class="wbtn primary" id="wiz-next">下一步</button>
+    </div>
+  </div>
+</div>
 
 <script>
 // TPMS 加载动画：Gyroid 曲面逐渐生长（首网格就绪或 load 后 <=240ms 快速退出）
