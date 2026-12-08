@@ -33,8 +33,9 @@ const BUNDLE = join(tmpdir(), 'tpms_mesh_audit_bundle.mjs');
   const mods = [
     'src/geometry/surface-nets.ts:buildSurface',
     'src/geometry/buffer-pool.ts:globalBufferPool',
-    'src/core/units.ts:wcToMmFactor',
-    'src/core/tpms-functions.ts:getTpmsFunction',
+    'src/core/units.ts:wcToMmFactor,RES_CAP_HD',
+    'src/core/tpms-functions.ts:getTpmsFunction,TPMS_FUNCTIONS',
+    'src/core/export-gate-recs.ts:buildExportBlockRecommendations,getExportGateMatrix,EXPORT_ESCALATE_PER_PERIOD,MAX_EXPORT_PERIODS',
   ];
   writeFileSync(entry, mods.map((m) => {
     const [f, names] = m.split(':');
@@ -45,7 +46,18 @@ const BUNDLE = join(tmpdir(), 'tpms_mesh_audit_bundle.mjs');
   const r = spawnSync(`"${rolldown}" "${entry}" --format esm --file "${BUNDLE}"`, { shell: true, encoding: 'utf8' });
   if (r.status !== 0) { console.error('rolldown 打包失败:', r.stdout, r.stderr); process.exit(1); }
 }
-const { buildSurface, globalBufferPool, wcToMmFactor, getTpmsFunction } = await import(pathToFileURL(BUNDLE));
+const {
+  buildSurface,
+  globalBufferPool,
+  wcToMmFactor,
+  RES_CAP_HD,
+  getTpmsFunction,
+  TPMS_FUNCTIONS,
+  buildExportBlockRecommendations,
+  getExportGateMatrix,
+  EXPORT_ESCALATE_PER_PERIOD,
+  MAX_EXPORT_PERIODS,
+} = await import(pathToFileURL(BUNDLE));
 
 /**
  * 连续公式 MC 固相分数（权威参照，无格子量化偏差）。
@@ -275,6 +287,26 @@ for (const r of results) {
   if (!ok && r.tolAlias) console.log('  [debug]', JSON.stringify({ open: r.openEdges, nm: r.nonManifoldEdges, nmTol, mis: r.misorientedEdges, misTol, zeroN: r.zeroNormals, vol: r.volRelErr, volTol: volTol2, degen: r.degenTris, isHybrid, preview: r.preview, tol2k: r.tol2k, tolGrad: r.tolGrad }));
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${r.name}`);
 }
+
+const matrix = getExportGateMatrix();
+const allFamilyKeys = Object.keys(TPMS_FUNCTIONS);
+const diaRecs = buildExportBlockRecommendations({ type: 'diamond', cellSize: 5 });
+const fcksRecs = buildExportBlockRecommendations({ type: 'fcks', cellSize: 5 });
+const customRecs = buildExportBlockRecommendations({ type: 'custom', cellSize: 5 });
+const recOk = matrix.resCapHd === RES_CAP_HD
+  && EXPORT_ESCALATE_PER_PERIOD === matrix.escalatePerPeriod
+  && MAX_EXPORT_PERIODS === Math.floor(RES_CAP_HD / EXPORT_ESCALATE_PER_PERIOD)
+  && allFamilyKeys.every((t) => Object.prototype.hasOwnProperty.call(matrix.families, t))
+  && matrix.fullPassTypes.length > 0
+  && diaRecs.length === 3
+  && !diaRecs[0].includes('diamond')
+  && diaRecs[0].includes(matrix.generatedAt)
+  && diaRecs[1].includes('至 4')
+  && fcksRecs[1].includes('未全孔隙通过')
+  && customRecs.length === 4
+  && customRecs[1].includes(`≤${MAX_EXPORT_PERIODS}`);
+if (!recOk) pass = false;
+console.log(`${recOk ? 'PASS' : 'FAIL'}  export_gate_recs_contract`);
 
 if (process.argv.includes('--json')) {
   const idx = process.argv.indexOf('--json');

@@ -121,14 +121,20 @@ def main():
     args = sys.argv[1:]
 
     def opt(name, default=None, cast=str):
-        return cast(args[args.index(name) + 1]) if name in args else default
+        if name not in args:
+            return default
+        idx = args.index(name)
+        if idx + 1 >= len(args):
+            print("missing value for %s" % name)
+            sys.exit(2)
+        return cast(args[idx + 1])
 
     odb_p = opt("--odb")
     h = opt("--h", cast=float)
-    if not odb_p or h is None:
+    w = opt("--w", cast=float)
+    if not odb_p or h is None or w is None:
         print("usage: abaqus python sim/p2_extract_csv.py --odb <job>.odb --h <mm> --w <mm> [--t <mm>] [--out <csv>] [--porosity p --type t --source id] [--history-csv <csv>]")
         sys.exit(2)
-    w = opt("--w", cast=float)
     t = opt("--t", default=w, cast=float)
     out_p = opt("--out", default="sim_result.csv")
     meta = {"porosity": opt("--porosity"), "type": opt("--type"), "source": opt("--source")}

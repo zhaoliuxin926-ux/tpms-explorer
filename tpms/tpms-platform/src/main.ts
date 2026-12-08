@@ -5,11 +5,19 @@
 
 import * as THREE from 'three';
 import { MeshPhysicalMaterial } from 'three';
-import { initThree, type ThreeContext } from './three-setup';
-import { getState, setState, applyPreset, buildShareURL, shareFormulaDroppedLast, pushHistory, resetHistory, undo, redo, type AppStatePatch } from './state';
+import { initThree, type ThreeContext, type CameraPresetView } from './three-setup';
+import { getState, setState, applyPreset, buildShareURL, shareFormulaDroppedLast, pushHistory, resetHistory, type AppStatePatch } from './state';
 import { VALID } from './url-params';
 import { initStateFromURL, parseURLParams } from './url-params';
 import { WorkerBridge, WorkerRequestSupersededError } from './worker/worker-bridge';
+import {
+  runCompressionDigitalTwinAsync,
+  cancelCompressionDigitalTwin,
+  runLevelSetAsync,
+  cancelLevelSet,
+  HeavySimCancelledError,
+  isHeavySimCancelledError,
+} from './worker/heavy-sim-bridge';
 import TpmsWorker from './worker/tpms-worker.ts?worker';
 import type { WorkerResponse, AppState, BuildParams, MaterialPreset } from './types';
 import type { ColoringMode, SliceAxis } from './types';
@@ -36,8 +44,11 @@ import { geoCache, geoCacheSet, geoCacheTouch, cacheKey } from './geometry/geo-c
 import { initTheme } from './ui/theme';
 import { flashToast } from './ui/toast';
 import { showBlockCard } from './ui/blockCard';
-import { DISPLAY_SCALE, effectiveMmFactor, hdResolution, l2Resolution } from './core/units';
+import { bindKeyboardShortcuts, toggleShortcutHelp } from './ui/shortcuts';
+import { initGestures } from './ui/gestures';
+import { DISPLAY_SCALE, RES_CAP_HD, effectiveMmFactor, hdResolution, l2Resolution } from './core/units';
 import { auditMeshIndices } from './core/mesh-audit';
+import { EXPORT_ESCALATE_PER_PERIOD, buildExportBlockRecommendations } from './core/export-gate-recs';
 import { parseNL, type NLIntent } from './core/nl-agent';
 // 方向 A（2026-11-11）：NL 助手 LLM 合流——契约单源桥 + 浏览器 provider + Agent 循环
 import { runAgent, type ToolImpl, type ToolExecResult } from './core/agent-run';
@@ -418,6 +429,10 @@ window.addEventListener('load', () => {
   initPresetCard();
   initTipToggle();
   initTheme();
+  if (document.documentElement.getAttribute('data-embed') === 'harness') {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  }
+  initGestures();
 
   // 6) 同步 UI 状态与文本
   const s = getState();
@@ -572,9 +587,26 @@ function drawPlasticityCurve(res: { curve: { strain: number; reaction: number }[
   ctx.restore();
 }
 
+function setSimProgress(
+  prefix: 'plas' | 'ls',
+  visible: boolean,
+  fraction = 0,
+  text = '',
+): void {
+  const wrap = document.getElementById(`${prefix}-progress-wrap`);
+  const bar = document.getElementById(`${prefix}-progress-bar`);
+  const lbl = document.getElementById(`${prefix}-progress-text`);
+  if (wrap) wrap.classList.toggle('show', visible);
+  if (bar) bar.style.width = `${Math.max(0, Math.min(100, Math.round(fraction * 100)))}%`;
+  if (lbl && text) lbl.textContent = text;
+}
+
+let plasAbort: AbortController | null = null;
+let plasTimer: ReturnType<typeof setTimeout> | null = null;
+
 function runPlasticityDemo(): boolean {
   if (plasRunning) return false;
-  const btn = document.getElementById('btn-plasticity');
+  const btn = document.getElementById('btn-plasticity') as HTMLButtonElement | null;
   const out = document.getElementById('plas-result');
   const st0 = getState();
   if (st0.structureMode !== 'solid_network') {
@@ -584,29 +616,47 @@ function runPlasticityDemo(): boolean {
     return false;
   }
   plasRunning = true;
-  if (btn) (btn as HTMLButtonElement).disabled = true;
-  if (out) { out.style.display = 'block'; out.textContent = '体素化 + 组装中…（R=8 · 8 载荷步 · 主线程同步求解，期间视图无响应）'; }
-  flashToast('弹塑性压溃：主线程同步求解（R=8·8 步），期间视图暂不响应');
-  // 让 toast 先绘制
-  setTimeout(async () => {
+  const ac = new AbortController();
+  plasAbort = ac;
+  if (btn) btn.disabled = true;
+  if (out) { out.style.display = 'block'; out.textContent = '体素化 + 后台 Worker 组装中…（R=8 · 8 载荷步 · 视口可交互）'; }
+  setSimProgress('plas', true, 0.05, '体素化与网格准备中…');
+  flashToast('弹塑性压溃：后台 Worker 求解中（R=8·8 步），视口保持可交互');
+  // 让 toast 与进度条先绘制
+  plasTimer = setTimeout(async () => {
+    plasTimer = null;
     try {
-      const { runCompressionDigitalTwin, pruneUnloadedVoxels } = await loadDigitalTwin();
+      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
+      const { pruneUnloadedVoxels } = await loadDigitalTwin();
+      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
       const { mapElementFieldToVertexColors } = await loadPlasticityColor();
+      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
       const st0 = getState();
       // R=6（216 体素）实测：75% 孔隙率剪除孤岛后骨架不跨上下承载面，首步即发散
       // （坍塌 @ε=null、PEEQ 0、DT/GA 全空读数）——R=8（512 体素）为默认档可解分辨率
       const R = 8;
       const { solid, pruned, prunedDetail } = voxelizeCurrentTPMS(R, pruneUnloadedVoxels);
+      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
       const mat = st0.material === 'auto' ? 'tc4' : st0.material;
       // 单位坑：BASE_YIELD_STRENGTH 为 MPa、BASE_MODULUS 为 GPa——σy/E 须 ×1e-3 换算
-      // （裸除曾得 8.0 vs 门 28 口径 0.008，屈服应变虚高 1000× → 求解器首步即退化，
-      // 2026-09-20 走查实证 PEEQ=0/坍塌@首步/DT-GA 读数全空）
       const syRel = (BASE_YIELD_STRENGTH[mat] ?? 880) / ((BASE_MODULUS[mat] ?? 110) * 1000);
       const t0 = performance.now();
-      const res = runCompressionDigitalTwin({
-        R, solid, porosity: st0.porosity / 100, sigmaYRatio: syRel, failureStrain: 0.02,
-        hardening: 0.05, steps: 8, maxStrain: 0.04, tol: 1e-5, type: st0.type,
-      });
+      const res = await runCompressionDigitalTwinAsync(
+        {
+          R, solid, porosity: st0.porosity / 100, sigmaYRatio: syRel, failureStrain: 0.02,
+          hardening: 0.05, steps: 8, maxStrain: 0.04, tol: 1e-5, type: st0.type,
+        },
+        {
+          signal: ac.signal,
+          onProgress: (p) => {
+            if (ac.signal.aborted) return;
+            const pct = Math.round(p.fraction * 100);
+            setSimProgress('plas', true, Math.max(0.06, p.fraction), `${p.message}（${pct}%）`);
+            if (out) out.textContent = `${p.message}（${pct}%）`;
+          },
+        },
+      );
+      if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消弹塑性压溃仿真');
       const dt = ((performance.now() - t0) / 1000).toFixed(1);
       const last = { maxPEEQ: res.peeq.length ? res.peeq.reduce((a, b) => Math.max(a, b), 0) : 0 };
       // ── 视口动画：von Mises → Cool-Warm 顶点色 ──
@@ -636,26 +686,47 @@ function runPlasticityDemo(): boolean {
       }
       drawPlasticityCurve(res);
       if (out) {
-        out.textContent = `数字孪生压溃 R=${R} · ${res.allConverged ? '全步收敛 ✓' : `⚠ ${res.collapsed ? `坍塌 @ε=${res.collapseStrain != null ? res.collapseStrain.toFixed(3) : '首步'}` : '未收敛步'}`} · ${dt}s · `          + `σ_pl/E=${Number.isFinite(res.plateauStress) ? res.plateauStress.toExponential(2) : '—'} · 解析参照比 ${res.gaPrediction.toFixed(3)}（DT/参照=${Number.isFinite(res.calibrationRatio) ? res.calibrationRatio.toFixed(2) : '—'}）`
+        out.textContent = `数字孪生压溃 R=${R} · ${res.allConverged ? '全步收敛 ✓' : `⚠ ${res.collapsed ? `坍塌 @ε=${res.collapseStrain != null ? res.collapseStrain.toFixed(3) : '首步'}` : '未收敛步'}`} · ${dt}s · `
+          + `σ_pl/E=${Number.isFinite(res.plateauStress) ? res.plateauStress.toExponential(2) : '—'} · 解析参照比 ${res.gaPrediction.toFixed(3)}（DT/参照=${Number.isFinite(res.calibrationRatio) ? res.calibrationRatio.toFixed(2) : '—'}）`
           + ` · 断裂死亡 ${res.totalDead} 单元 · PEEQ ${last.maxPEEQ.toExponential(2)}（材料 ${mat}：σy/E=${syRel.toFixed(4)}）`
           + (pruned > 0 ? ` · 已剔除 ${pruned} 个不承载体素（${prunedDetail}，粗网格碎片）` : '');
-        // 不收敛时的可操作指引（2026-09-20 探针+深回溯/非单调线搜索/解析体素化三修后实测：
-        // cellSize=1 全孔隙率段可解出弹性段+平台+真实坍塌检测（p75 坍塌@ε=1.5%·DT/GA=0.82），
-        // 典型 20s 主线程同步（低孔隙档可达分钟级）；k≥2 在 R=8 粗网格下骨架承载不足——研究级后续）
-        if (!res.allConverged) out.textContent += '——高孔隙粗掩码鲁棒性有限（实测可解域：cellSize=1，坍塌检测属正常物理输出，主线程同步典型 20s）';
+        if (!res.allConverged) out.textContent += '——高孔隙粗掩码鲁棒性有限（实测可解域：cellSize=1，坍塌检测属正常物理输出，后台 Worker 异步求解）';
       }
     } catch (err) {
-      if (out) out.textContent = `求解失败：${err instanceof Error ? err.message : String(err)}`;
-      flashToast(`弹塑性压溃失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isHeavySimCancelledError(err) || ac.signal.aborted) {
+        if (out) out.textContent = '弹塑性压溃仿真已取消';
+        flashToast('已取消弹塑性压溃仿真');
+      } else {
+        if (out) out.textContent = `求解失败：${err instanceof Error ? err.message : String(err)}`;
+        flashToast(`弹塑性压溃失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
+      if (plasAbort === ac) plasAbort = null;
       plasRunning = false;
-      if (btn) (btn as HTMLButtonElement).disabled = false;
+      if (btn) btn.disabled = false;
+      setSimProgress('plas', false);
     }
   }, 40);
   return true;
 }
 
 document.getElementById('btn-plasticity')?.addEventListener('click', runPlasticityDemo);
+document.getElementById('btn-plas-cancel')?.addEventListener('click', () => {
+  plasAbort?.abort('用户已取消弹塑性压溃仿真');
+  cancelCompressionDigitalTwin('用户已取消弹塑性压溃仿真');
+  if (plasTimer !== null) {
+    clearTimeout(plasTimer);
+    plasTimer = null;
+    plasAbort = null;
+    plasRunning = false;
+    const btn = document.getElementById('btn-plasticity') as HTMLButtonElement | null;
+    const out = document.getElementById('plas-result');
+    if (btn) btn.disabled = false;
+    setSimProgress('plas', false);
+    if (out) { out.style.display = 'block'; out.textContent = '弹塑性压溃仿真已取消'; }
+    flashToast('已取消弹塑性压溃仿真');
+  }
+});
 
 // ── v9.0 试验曲线反演（experimental-fit UI 接线）──
 function drawExpFitCanvas(cv: HTMLCanvasElement, xs: Float64Array, ys: Float64Array, plateau: number, ed: number | null, rp: number, emod: number): void {
@@ -721,6 +792,50 @@ function refreshTaskFlow(): void {
   badge('analyze', taskFlow.expfitDone ? 'done' : 'none');
 }
 
+function refreshGroupMoreButtons(): void {
+  const rail = document.querySelector<HTMLElement>('.panel.controls');
+  if (!rail) return;
+  const compact = rail.classList.contains('mode-compact');
+  rail.querySelectorAll<HTMLButtonElement>('.group-more-btn[data-reveal-group]').forEach((btn) => {
+    const grpId = btn.dataset.revealGroup;
+    const grp = grpId ? document.getElementById(grpId) : null;
+    if (!grp) return;
+    const hiddenCount = compact
+      ? [...grp.querySelectorAll<HTMLElement>('.sect:not([data-tier="core"])')].filter(
+          (s) => !s.classList.contains('sect-revealed'),
+        ).length
+      : 0;
+    btn.classList.toggle('has-hidden', hiddenCount > 0);
+    if (hiddenCount > 0) {
+      const label = grpId === 'grp-optimize'
+        ? `显示主动优化面板 (+${hiddenCount})`
+        : grpId === 'grp-view'
+          ? `显示本组高阶工具面板 (+${hiddenCount})`
+          : grpId === 'grp-sim'
+            ? `显示本组高阶仿真面板 (+${hiddenCount})`
+            : `显示本组高阶研究面板 (+${hiddenCount})`;
+      btn.textContent = label;
+    }
+  });
+}
+
+function revealTargetForNavigation(target: HTMLElement | null): void {
+  if (!target) return;
+  const rail = document.querySelector<HTMLElement>('.panel.controls');
+  if (!rail || !rail.classList.contains('mode-compact')) return;
+  if (target.classList.contains('sect')) {
+    if (target.dataset.tier !== 'core') target.classList.add('sect-revealed');
+  } else if (target.classList.contains('sgroup')) {
+    const hasVisible = [...target.querySelectorAll<HTMLElement>('.sect')].some(
+      (s) => s.dataset.tier === 'core' || s.classList.contains('sect-revealed'),
+    );
+    if (!hasVisible) {
+      target.querySelectorAll<HTMLElement>('.sect').forEach((s) => s.classList.add('sect-revealed'));
+    }
+  }
+  refreshGroupMoreButtons();
+}
+
 function bindTaskFlowCard(): void {
   const card = document.getElementById('taskflow');
   if (!card) return;
@@ -728,6 +843,7 @@ function bindTaskFlowCard(): void {
   const jumpTo = (id: string): void => {
     const sect = document.getElementById(id);
     if (!sect || !rail) return;
+    revealTargetForNavigation(sect);
     if (sect instanceof HTMLDetailsElement) sect.open = true;
     rail.scrollTo({ top: sect.offsetTop - 6, behavior: 'smooth' });
   };
@@ -736,6 +852,7 @@ function bindTaskFlowCard(): void {
       const step = btn.dataset.step;
       if (step === 'design') {
         const g = document.getElementById('grp-geometry');
+        revealTargetForNavigation(g);
         if (g && rail) rail.scrollTo({ top: g.offsetTop - 6, behavior: 'smooth' });
       } else if (step === 'candidate') jumpTo('sect-pareto');
       else if (step === 'mfg') jumpTo('sect-mfg');
@@ -751,6 +868,122 @@ function bindTaskFlowCard(): void {
   refreshTaskFlow();
 }
 bindTaskFlowCard();
+
+// ── 侧栏精简/完整模式切换 + 快速检索过滤 ──
+function bindSidebarSearchAndMode(): void {
+  const rail = document.querySelector<HTMLElement>('.panel.controls');
+  const modeSwitch = document.getElementById('sidebar-mode-switch');
+  const searchInput = document.getElementById('sidebar-search') as HTMLInputElement | null;
+  const clearBtn = document.getElementById('sidebar-search-clear');
+  const countEl = document.getElementById('sidebar-search-count');
+  const emptyEl = document.getElementById('sidebar-search-empty');
+  if (!rail) return;
+
+  const MODE_KEY = 'tpms-sidebar-mode';
+  const sects = [...rail.querySelectorAll<HTMLDetailsElement>('.sect')];
+  const groups = [...rail.querySelectorAll<HTMLElement>('.sgroup')];
+  let savedOpen: boolean[] | null = null;
+
+  const applyViewMode = (mode: 'compact' | 'full', persist = true): void => {
+    const isCompact = mode === 'compact';
+    rail.classList.toggle('mode-compact', isCompact);
+    if (!isCompact) {
+      sects.forEach((s) => s.classList.remove('sect-revealed'));
+    }
+    modeSwitch?.querySelectorAll<HTMLButtonElement>('.mode-opt[data-view-mode]').forEach((btn) => {
+      const on = btn.dataset.viewMode === mode;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (persist) {
+      try { localStorage.setItem(MODE_KEY, mode); } catch { /* ignore */ }
+    }
+    refreshGroupMoreButtons();
+  };
+
+  let initialMode: 'compact' | 'full' = 'full';
+  try {
+    const saved = localStorage.getItem(MODE_KEY);
+    if (saved === 'compact' || saved === 'full') initialMode = saved;
+  } catch { /* ignore */ }
+  applyViewMode(initialMode, false);
+
+  modeSwitch?.querySelectorAll<HTMLButtonElement>('.mode-opt[data-view-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.viewMode === 'compact' ? 'compact' : 'full';
+      applyViewMode(m, true);
+    });
+  });
+
+  rail.querySelectorAll<HTMLButtonElement>('.group-more-btn[data-reveal-group]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const grpId = btn.dataset.revealGroup;
+      const grp = grpId ? document.getElementById(grpId) : null;
+      if (!grp) return;
+      grp.querySelectorAll<HTMLElement>('.sect').forEach((s) => s.classList.add('sect-revealed'));
+      refreshGroupMoreButtons();
+    });
+  });
+
+  const runFilter = (): void => {
+    const raw = (searchInput?.value ?? '').trim();
+    const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) {
+      rail.classList.remove('searching');
+      sects.forEach((s, i) => {
+        s.classList.remove('sect-hidden', 'sect-match');
+        if (savedOpen && i < savedOpen.length) s.open = savedOpen[i];
+      });
+      savedOpen = null;
+      groups.forEach((g) => g.classList.remove('sgroup-empty'));
+      if (countEl) countEl.textContent = '';
+      clearBtn?.classList.remove('show');
+      emptyEl?.classList.remove('show');
+      refreshGroupMoreButtons();
+      return;
+    }
+
+    if (!savedOpen) savedOpen = sects.map((s) => s.open);
+    rail.classList.add('searching');
+    let hits = 0;
+    sects.forEach((s) => {
+      const hay = (s.textContent || '').toLowerCase();
+      const matched = terms.every((t) => hay.includes(t));
+      s.classList.toggle('sect-hidden', !matched);
+      s.classList.toggle('sect-match', matched);
+      if (matched) {
+        s.classList.add('sect-revealed');
+        s.open = true;
+        hits++;
+      }
+    });
+    groups.forEach((g) => {
+      const anyVisible = [...g.querySelectorAll<HTMLElement>('.sect')].some(
+        (s) => !s.classList.contains('sect-hidden'),
+      );
+      g.classList.toggle('sgroup-empty', !anyVisible);
+    });
+    if (countEl) countEl.textContent = `${hits}/${sects.length}`;
+    clearBtn?.classList.add('show');
+    emptyEl?.classList.toggle('show', hits === 0);
+  };
+
+  searchInput?.addEventListener('input', runFilter);
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && searchInput.value) {
+      e.preventDefault();
+      searchInput.value = '';
+      runFilter();
+    }
+  });
+  clearBtn?.addEventListener('click', () => {
+    if (!searchInput) return;
+    searchInput.value = '';
+    runFilter();
+    searchInput.focus();
+  });
+}
+bindSidebarSearchAndMode();
 
 // ── 批二十 CAE 仿真工作台（静态命令生成器）：设计参数→sim 管线命令链，四点共识见
 //    plans/2026-10-29_批二十-仿真工作台一期.md（显式双列映射不黑盒 / 一期仅 gyroid 诚实降级）──
@@ -2617,13 +2850,13 @@ async function agentSimulateExec(args: Record<string, unknown>): Promise<BridgeR
       }
       result.compressionError = msg;
     } else {
-    const { runCompressionDigitalTwin, pruneUnloadedVoxels } = await loadDigitalTwin();
+    const { pruneUnloadedVoxels } = await loadDigitalTwin();
     const { mapElementFieldToVertexColors } = await loadPlasticityColor();
     const R = 8;
     const solvePeriods = 1;
     const { solid, pruned, prunedDetail } = voxelizeCurrentTPMS(R, pruneUnloadedVoxels, solvePeriods);
     const syRel = sigmaYs / (baseE * 1000);
-    const res = runCompressionDigitalTwin({
+    const res = await runCompressionDigitalTwinAsync({
       R,
       solid,
       porosity: s.porosity / 100,
@@ -2834,7 +3067,7 @@ async function agentSimulateExec(args: Record<string, unknown>): Promise<BridgeR
     }
 
     if (mode === 'levelset') {
-      const { evolveLevelSet, phiToVField } = await loadLevelSet();
+      const { phiToVField } = await loadLevelSet();
       const R = Math.min(20, Math.max(12, Math.round(pickNum('R', 16))));
       const steps = Math.min(16, Math.max(2, Math.round(pickNum('steps', 4))));
       const wStiff = pickNum('wStiff', 1);
@@ -2842,7 +3075,7 @@ async function agentSimulateExec(args: Record<string, unknown>): Promise<BridgeR
       const solid = buildVoxelMask(R);
       const phi0 = new Float64Array(R * R * R);
       for (let i = 0; i < phi0.length; i++) phi0[i] = solid[i] ? 1 : -1;
-      const res = evolveLevelSet({ R, phi0, steps, wStiff, wFlow });
+      const res = await runLevelSetAsync({ R, phi0, steps, wStiff, wFlow });
       const c0 = res.compliance[0] ?? 0;
       const cEnd = res.compliance[res.compliance.length - 1] ?? c0;
       const complianceDropPct = c0 > 1e-12 ? ((c0 - cEnd) / c0) * 100 : 0;
@@ -3356,6 +3589,7 @@ wireAgentCfgUi();
   jumpBtns.forEach((btn, idx) => {
     btn.addEventListener('click', () => {
       const g = groups[idx];
+      revealTargetForNavigation(g);
       jumpLock = idx;
       if (g && rail) rail.scrollTo({ top: g.offsetTop - 6, behavior: 'smooth' });
       activate(idx);
@@ -3393,6 +3627,7 @@ wireAgentCfgUi();
 document.getElementById('jump-engview')?.addEventListener('click', (e) => {
   e.preventDefault();
   const sect = document.getElementById('sect-engview');
+  revealTargetForNavigation(sect);
   if (sect instanceof HTMLDetailsElement) sect.open = true;
   document.querySelector<HTMLElement>('.sgroup-h[data-target="grp-view"]')?.click();
 });
@@ -3674,10 +3909,13 @@ let lsPhi: Float64Array | null = null;
 let lsR = 0;
 let lsIso = 0;
 let lsAccumSteps = 0;
+let lsRunning = false;
 /** 水平集初始场对应的几何状态；防止改参后把旧 phi 当成新设计应用。 */
 let lsSourceStateKey: string | null = null;
+let lsAbort: AbortController | null = null;
 document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => {
-  const { evolveLevelSet } = await loadLevelSet();
+  if (lsRunning) return;
+  const btnEvolve = document.getElementById('btn-ls-evolve') as HTMLButtonElement | null;
   const out = document.getElementById('ls-result');
   const btnApply = document.getElementById('btn-ls-apply');
   const s = getState();
@@ -3695,6 +3933,12 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     if (out) { out.style.display = 'block'; out.textContent = '水平集演化需 solid_network + 内置曲面类型（custom/lidinoid/splitp/混合/壳模式不支持的语义源限制）'; }
     return;
   }
+  lsRunning = true;
+  const ac = new AbortController();
+  lsAbort = ac;
+  if (btnEvolve) btnEvolve.disabled = true;
+  if (out) { out.style.display = 'block'; out.textContent = '水平集后台 Worker 演化中…（视口可交互）'; }
+  setSimProgress('ls', true, 0.06, '水平集场准备中…');
   try {
     const R = 16;
     const wFlow = Math.min(1, Math.max(0, Number((document.getElementById('ls-wflow') as HTMLInputElement).value) || 0));
@@ -3716,7 +3960,20 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
       lsAccumSteps = 0;
       lsSourceStateKey = sourceKey;
     }
-    const res = evolveLevelSet({ R: lsR, phi0: lsPhi, steps: 10, wStiff: 1, wFlow, reinitEvery: 10 });
+    if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消水平集演化');
+    const res = await runLevelSetAsync(
+      { R: lsR, phi0: lsPhi, steps: 10, wStiff: 1, wFlow, reinitEvery: 10 },
+      {
+        signal: ac.signal,
+        onProgress: (p) => {
+          if (ac.signal.aborted) return;
+          const pct = Math.round(p.fraction * 100);
+          setSimProgress('ls', true, Math.max(0.08, p.fraction), `${p.message}（${pct}%）`);
+          if (out) out.textContent = `${p.message}（${pct}%）`;
+        },
+      },
+    );
+    if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消水平集演化');
     lsPhi = res.phi;
     lsAccumSteps += 10;
     const drop = res.compliance.length > 1
@@ -3727,8 +3984,23 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     }
     if (btnApply) btnApply.style.display = 'block';
   } catch (err) {
-    if (out) { out.style.display = 'block'; out.textContent = `水平集演化失败：${err instanceof Error ? err.message : String(err)}`; }
+    if (isHeavySimCancelledError(err) || ac.signal.aborted) {
+      if (out) { out.style.display = 'block'; out.textContent = '水平集演化已取消'; }
+      flashToast('已取消水平集演化');
+    } else if (out) {
+      out.style.display = 'block';
+      out.textContent = `水平集演化失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  } finally {
+    if (lsAbort === ac) lsAbort = null;
+    lsRunning = false;
+    if (btnEvolve) btnEvolve.disabled = false;
+    setSimProgress('ls', false);
   }
+});
+document.getElementById('btn-ls-cancel')?.addEventListener('click', () => {
+  lsAbort?.abort('用户已取消水平集演化');
+  cancelLevelSet('用户已取消水平集演化');
 });
 document.getElementById('btn-ls-apply')?.addEventListener('click', async () => {
   if (!lsPhi) return;
@@ -4180,23 +4452,29 @@ function applyGeometry(
     }
   }
 
-  // 首屏渐入
+  // 首屏渐入 + 立即解除开屏遮罩
   if (isFirstBuild) {
     isFirstBuild = false;
+    (window as unknown as { __dismissTpmsLoader?: () => void }).__dismissTpmsLoader?.();
     const target = meshFill || meshStrut;
     if (target) {
-      target.scale.set(0.01, 0.01, 0.01);
-      let progress = 0;
-      const duration = 800;
-      const startTime = performance.now();
-      const tick = () => {
-        progress = Math.min(1, (performance.now() - startTime) / duration);
-        const ease = 1 - Math.pow(1 - progress, 3);
-        target.scale.set(DISPLAY_SCALE * ease, DISPLAY_SCALE * ease, DISPLAY_SCALE * ease);
-        requestRender(); // 按需渲染：渐入动画每帧重绘
-        if (progress < 1) requestAnimationFrame(tick);
-      };
-      tick();
+      const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (reducedMotion) {
+        target.scale.set(DISPLAY_SCALE, DISPLAY_SCALE, DISPLAY_SCALE);
+      } else {
+        target.scale.set(0.01, 0.01, 0.01);
+        let progress = 0;
+        const duration = 320;
+        const startTime = performance.now();
+        const tick = () => {
+          progress = Math.min(1, (performance.now() - startTime) / duration);
+          const ease = 1 - Math.pow(1 - progress, 3);
+          target.scale.set(DISPLAY_SCALE * ease, DISPLAY_SCALE * ease, DISPLAY_SCALE * ease);
+          requestRender(); // 按需渲染：渐入动画每帧重绘
+          if (progress < 1) requestAnimationFrame(tick);
+        };
+        tick();
+      }
     }
   }
 
@@ -4971,10 +5249,26 @@ function bindSliceAndSections(): void { // 剖切与分区调度
 
 function bindShareAndExport(): void { // 分享链接与 URL
 
+  const setActiveCamPreset = (view: CameraPresetView): void => {
+    document.querySelectorAll<HTMLButtonElement>('.cam-preset-btn[data-cam-preset]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.camPreset === view);
+    });
+  };
   document.getElementById('btn-reset')?.addEventListener('click', () => {
-    ctx.camera.position.set(3.3, 1.8, 5.4);   // 与 three-setup 初始机位 / V 键复位同参（C2 透视收敛）
-    ctx.controls.target.set(0, 0, 0);
-    ctx.controls.update();
+    ctx.setCameraPreset('iso');
+    setActiveCamPreset('iso');
+  });
+  document.querySelectorAll<HTMLButtonElement>('.cam-preset-btn[data-cam-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const view = btn.dataset.camPreset as CameraPresetView;
+      if (!view) return;
+      ctx.setCameraPreset(view);
+      setActiveCamPreset(view);
+      requestRender();
+    });
+  });
+  document.getElementById('btn-shortcuts')?.addEventListener('click', () => {
+    toggleShortcutHelp();
   });
 
   // WebGPU 场计算加速开关（v3.0 阶段 I）：切换后重走完整重建以立即生效；
@@ -5795,134 +6089,23 @@ async function bindHybridCustom(): Promise<void> { // 多相混合与自定义�
 
 }
 
-function bindKeyboardUndo(): void { // 键盘快捷键与撤销
-  // ── 键盘快捷键 ─────────────────────────────────────────────
-  window.addEventListener('keydown', (e) => {
-    // 忽略输入框内的按键
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-    // 新手引导打开时不响应快捷键（Esc/方向键由引导自身处理）
-    if (document.getElementById('ob-card')?.classList.contains('show')) return;
-    const key = e.key.toLowerCase();
-
-    // Ctrl+Z 撤销（重建跳过 pushHistory，保住 redo 分支）
-    if ((e.ctrlKey || e.metaKey) && key === 'z' && !e.shiftKey) {
-      e.preventDefault();
-      const prev = undo();
-      if (prev) { syncUI(prev); updateBadges(prev.type, prev.model, prev.material, prev.structureMode); updateStructureDesc(prev.structureMode); scheduleRebuild(false, true); flashToast('已撤销'); }
-      return;
-    }
-    // Ctrl+Shift+Z / Ctrl+Y 重做
-    if ((e.ctrlKey || e.metaKey) && (key === 'y' || (key === 'z' && e.shiftKey))) {
-      e.preventDefault();
-      const next = redo();
-      if (next) { syncUI(next); updateBadges(next.type, next.model, next.material, next.structureMode); updateStructureDesc(next.structureMode); scheduleRebuild(false, true); flashToast('已重做'); }
-      return;
-    }
-
-    // 1-8 切换曲面类型
-    const types: AppState['type'][] = ['gyroid', 'diamond', 'schwarz', 'neovius', 'iwp', 'frd', 'lidinoid', 'splitp'];
-    if (e.key >= '1' && e.key <= '8') {
-      const idx = parseInt(e.key) - 1;
-      if (types[idx]) {
-        setState({ type: types[idx] });
-        const s = getState();
-        syncUI(s);
-        updateBadges(s.type, s.model, s.material, s.structureMode);
-        scheduleRebuild(false);
-        flashToast(`已切换至 ${types[idx].toUpperCase()}`);
-      }
-      return;
-    }
-
-    // R 切换自动旋转
-    if (e.key.toLowerCase() === 'r') {
-      const s = getState();
-      setState({ autoRotate: !s.autoRotate });
-      ctx.controls.autoRotate = !s.autoRotate;
-      document.getElementById('btn-rotate')?.classList.toggle('on', !s.autoRotate);
-      requestRender();
-      flashToast(s.autoRotate ? '已停止旋转' : '已开启旋转');
-      return;
-    }
-
-    // V 复位视角（与 three-setup 初始机位同参：C2 真机体验——拉远+收窄 FOV 减俯视透视变形）
-    if (e.key.toLowerCase() === 'v') {
-      ctx.camera.position.set(3.3, 1.8, 5.4);
-      ctx.controls.target.set(0, 0, 0);
-      ctx.controls.update();
-      flashToast('视角已复位');
-      return;
-    }
-
-    // S 保存截图
-    if (e.key.toLowerCase() === 's' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      document.getElementById('btn-snap')?.click();
-      flashToast('已保存截图');
-      return;
-    }
-
-    // E 导出 STL
-    if (e.key.toLowerCase() === 'e') {
-      document.getElementById('btn-stl')?.click();
-      return;
-    }
-
-    // C 切换卡尺工具
-    if (e.key.toLowerCase() === 'c') {
-      document.getElementById('btn-caliper')?.click();
-      return;
-    }
-
-    // 数字 9：循环切换材料（1-8 已被 8 类曲面切换占用）
-    if (e.key === '9') {
-      const mats: AppState['material'][] = ['auto', 'tc4', 'polymer', 'thermal'];
-      const next = mats[(mats.indexOf(getState().material) + 1) % mats.length];
-      setState({ material: next });
-      const s9 = getState();
-      syncUI(s9);
-      updateBadges(s9.type, s9.model, s9.material, s9.structureMode);  // 2026-10-02 审查 M2：键盘 1-8 同型漏网（徽标/标题滞留旧材料）
-      scheduleRebuild(false);
-      flashToast(MATERIAL_LABEL[next]);
-      return;
-    }
-
-    // Shift+1/2：快速切换容器形状
-    if (e.key === '!') { setState({ containerShape: 'cube' }); syncUI(getState()); scheduleRebuild(false); flashToast('立方体容器'); return; }
-    if (e.key === '@') { setState({ containerShape: 'cylinder' }); syncUI(getState()); scheduleRebuild(false); flashToast('圆柱体容器'); return; }
-
-    // F 键：全屏切换
-    if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
-      return;
-    }
-
-    // P 键：快速截图
-    if (e.key.toLowerCase() === 'p' && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      takeScreenshot();
-      flashToast('已截图');
-      return;
-    }
-
-    // ? 键：快捷键帮助
-    if (e.key === '?') {
-      flashToast('1-8 曲面 | 9 材料 | Shift+1/2 容器 | F 全屏 | P 截图 | Ctrl+Z 撤销 | R 旋转 | V 复位视角 | E 导出 STL');
-      return;
-    }
-
-    // 空格 自动旋转
-    if (e.code === 'Space') {
-      e.preventDefault();
-      const s = getState();
-      setState({ autoRotate: !s.autoRotate });
-      ctx.controls.autoRotate = !s.autoRotate;
-      document.getElementById('btn-rotate')?.classList.toggle('on', !s.autoRotate);
-      requestRender();
-      return;
-    }
+function bindKeyboardUndo(): void { // 键盘快捷键与撤销（委托 src/ui/shortcuts.ts）
+  bindKeyboardShortcuts({
+    ctx,
+    syncUI,
+    updateBadges: (type, model, material, structureMode) => {
+      updateBadges(type, model, material, structureMode ?? getState().structureMode);
+    },
+    updateStructureDesc,
+    scheduleRebuild,
+    requestRender,
+    takeScreenshot,
+    onResetView: () => {
+      ctx.setCameraPreset('iso');
+      document.querySelectorAll<HTMLButtonElement>('.cam-preset-btn[data-cam-preset]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.camPreset === 'iso');
+      });
+    },
   });
 }
 
@@ -6629,28 +6812,25 @@ async function handleExportInner(fmt: string): Promise<{ ok: boolean; verifyFail
     const bad = (x: { openEdges: number; nonManifoldEdges: number; degenTris: number }) =>
       x.openEdges !== 0 || x.nonManifoldEdges !== 0 || x.degenTris !== 0;
     if (bad(a7)) {
-      const escR = Math.min(128, Math.max(hdRDisp, s.cellSize * 32));
+      const escR = Math.min(RES_CAP_HD, Math.max(hdRDisp, s.cellSize * EXPORT_ESCALATE_PER_PERIOD));
       if (escR > hdRDisp && await ensureExportGradeGeometry(s, escR)) {
         a7 = auditMeshIndices(baseGeo!.attributes.position.array as Float32Array, baseGeo!.index!.array as Uint32Array);
       }
     }
     if (bad(a7)) {
-      const msg = `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——该设计在导出分辨率档（含 32 格/周期升档重试，≤128）网格表示不可靠；与 CLI 同口径拒产。可换族/降单元密度，或经 CLI mesh --resolution 96+ 导出；自定义公式可降低频率`;
+      const msg = `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产。可换族/降单元密度，或经 CLI mesh --resolution 96+ 导出；自定义公式可降低频率`;
       // 拦截三段式卡片（批次二 · Gemini §2 设计落地）：原因绯红→推荐琥珀→行动段；持久可行动（toast TTL 1.5s 对长拦截消息不可靠）
-      // 推荐文案程序化派生（自查题裁决）：周期上界从导出门升档常数派生（128 帽 ÷ 32 格/周期）；
-      // 家族宣称带实测日期戳防静态过期。完全派生真前置=导出门矩阵 JSON 化（10-24 矩阵散记 bugs.md 无机器可读产物，
-      // 重测时顺手落 JSON 即可接线）；k6_tolerance_table 与 UI 周期域 1-5 不相交（滑块/NL 钳制/schema 均 ≤5）不入运行时——2026-11-21 重估定案
-      const maxPeriods = Math.floor(128 / 32);
-      const recs = [
-        '换族：Gyroid / Diamond 系（2026-10-24 导出门矩阵实测可产域）',
-        `降周期至 ≤${maxPeriods}（=128 导出帽 ÷ 32 格/周期升档常数）后重试`,
-        '经 CLI mesh --resolution 96+ 导出（绕开浏览器内存档上限）',
-        ...(s.type === 'custom' ? ['自定义公式可降低频率'] : []),
-      ];
+      // 推荐文案由 export-gate-matrix.json 实测矩阵与 RES_CAP_HD 程序化派生（队列第 4 项收口）；
+      // k6_tolerance_table 与 UI 周期域 1-5 不相交（滑块/NL 钳制/schema 均 ≤5）不入运行时——2026-11-21 重估定案
+      const recs = buildExportBlockRecommendations({
+        type: s.type,
+        cellSize: s.cellSize,
+        labelOf: (t) => LABEL[t] ?? t,
+      });
       const canStep = s.cellSize > 1;
       showBlockCard({
         title: '导出已拦截',
-        reason: '网格未通过水密审计——该设计在导出分辨率档（含 32 格/周期升档重试，≤128）网格表示不可靠；与 CLI 同口径拒产',
+        reason: `网格未通过水密审计——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产`,
         metrics: [['开放边', String(a7.openEdges)], ['非流形边', String(a7.nonManifoldEdges)], ['退化面', String(a7.degenTris)]],
         recommendations: recs,
         actions: [{

@@ -1,0 +1,318 @@
+{
+  "generatedAt": "2026-11-27",
+  "structureMode": "solid_network",
+  "porosities": [
+    0.6,
+    0.75,
+    0.85
+  ],
+  "periods": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "resCapHd": 128,
+  "escalatePerPeriod": 32,
+  "fullPassTypes": [
+    "gyroid",
+    "schwarz",
+    "neovius",
+    "iwp",
+    "karcher",
+    "slotp",
+    "fs",
+    "ws",
+    "strutbcc",
+    "strutoctet"
+  ],
+  "families": {
+    "gyroid": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "diamond": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "schwarz": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "neovius": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "iwp": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "frd": {
+      "passAllK": false,
+      "maxSafeK": 1,
+      "passByK": {
+        "1": true,
+        "2": false,
+        "3": false,
+        "4": true,
+        "5": false
+      }
+    },
+    "lidinoid": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "splitp": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "octo": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "karcher": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "fks": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "fky": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": false,
+        "3": false,
+        "4": false,
+        "5": false
+      }
+    },
+    "gprime": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "fcks": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": false,
+        "3": false,
+        "4": false,
+        "5": false
+      }
+    },
+    "dprime": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "dp": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "dd": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "dg": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": false,
+        "3": false,
+        "4": false,
+        "5": false
+      }
+    },
+    "fcky": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "cdd": {
+      "passAllK": false,
+      "maxSafeK": 0,
+      "passByK": {
+        "1": false,
+        "2": false,
+        "3": false,
+        "4": false,
+        "5": false
+      }
+    },
+    "slotp": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "fs": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "qstar": {
+      "passAllK": false,
+      "maxSafeK": 4,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": false
+      }
+    },
+    "ws": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "strutbcc": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    },
+    "strutoctet": {
+      "passAllK": true,
+      "maxSafeK": 5,
+      "passByK": {
+        "1": true,
+        "2": true,
+        "3": true,
+        "4": true,
+        "5": true
+      }
+    }
+  }
+}

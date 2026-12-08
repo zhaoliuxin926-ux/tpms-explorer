@@ -30,8 +30,8 @@
   .brand svg{color:var(--accent)}
   .brand small{color:var(--ink-3);font-weight:400;font-size:11px}
   .topbar .spacer{flex:1}
-  .select,.tbtn{font-size:12px;padding:4px 10px;border-radius:var(--r-s);border:1px solid var(--line);background:var(--bg-2);color:var(--ink-1)}
-  .select:hover,.tbtn:hover{border-color:var(--accent-deep)}
+  .select,.tbtn{font-size:12px;padding:4px 10px;border-radius:var(--r-s);border:1px solid var(--line);background:var(--bg-2);color:var(--ink-1);text-decoration:none;display:inline-flex;align-items:center;gap:5px;transition:border-color .15s,color .15s,background .15s}
+  .select:hover,.tbtn:hover{border-color:var(--accent-deep);color:var(--accent)}
   .tbtn:active{transform:translateY(1px)}
   .meter{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--ink-2);padding:3px 10px;border:1px solid var(--line);border-radius:999px}
   .meter .bar{width:56px;height:4px;border-radius:2px;background:var(--bg-2);overflow:hidden}
@@ -252,6 +252,7 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M12 22V12M3 7l9 5 9-5"/></svg>
       TPMS Harness <small>Agent 驾驶舱</small>
     </div>
+    <a class="tbtn" href="./index.html" title="切换到完整工程参数探索器（31 面板直接调参）">← 工程探索器</a>
     <div class="spacer"></div>
     <span class="meter" title="本次指令算力预算（Σ periods³ + 512×verify + 64×pareto ≤ 4096，Per-Prompt Run）">Σ <span id="budget-used">0</span><span class="bar"><i id="budget-bar"></i></span>4096</span>
     <span class="session-pill" id="session-pill" title="确定性会话推荐与执行绑定计数">r0 · e0</span>
@@ -364,7 +365,7 @@
       </div>
       <div class="tabpane on" id="p3d">
         <div class="viewport">
-          <iframe id="stage-frame" src="./index.html?autoRotate=0" title="TPMS 工程壳视口"></iframe>
+          <iframe id="stage-frame" src="./index.html?autoRotate=0&embed=harness" title="TPMS 工程壳视口"></iframe>
           <div class="loading" id="frame-loading">工程壳加载中…</div>
         </div>
         <div class="statbar" id="statbar">

@@ -12,6 +12,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 
+export type CameraPresetView = 'iso' | 'front' | 'top' | 'side';
+
 export interface ThreeContext {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
@@ -28,6 +30,8 @@ export interface ThreeContext {
   composerRT: THREE.WebGLRenderTarget;
   bloom: UnrealBloomPass;
   resize: (w: number, h: number) => void;
+  /** 平滑切换工程标准视角（等轴 / 正视 / 俯视 / 侧视）；尊重 prefers-reduced-motion 且用户拖拽时即时打断 */
+  setCameraPreset: (view: CameraPresetView) => void;
   /** 释放所有场景级 WebGL 资源（renderer/PMREM/composer/纹理/几何/材质 + 解绑事件）。
    *  SPA 无卸载场景时不会被调用；提供它是为了在 WebGL 上下文强制重建、热重载或测试中防止泄漏。 */
   dispose: () => void;
@@ -39,6 +43,7 @@ export interface ThreeContext {
 let contextLost = false;
 
 export function initThree(container: HTMLElement): ThreeContext {
+  let disposed = false;
   const scene = new THREE.Scene();
 
   // ─────────────────────────────────────────────────────
@@ -219,7 +224,7 @@ export function initThree(container: HTMLElement): ThreeContext {
   };
 
   // ─────────────────────────────────────────────────────
-  // 7. 控制器：阻尼 + 限制
+  // 7. 控制器：阻尼 + 平移边界限制 + 标准工程视角预设
   // ─────────────────────────────────────────────────────
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -229,9 +234,111 @@ export function initThree(container: HTMLElement): ThreeContext {
   controls.minDistance = 2.0;
   controls.maxDistance = 12.0;
   controls.maxPolarAngle = Math.PI * 0.85;
-  controls.minPolarAngle = Math.PI * 0.1;
+  controls.minPolarAngle = 0.03;
   controls.target.set(0, 0, 0);
-  controls.enablePan = false;
+  controls.enablePan = true;
+  controls.screenSpacePanning = true;
+  controls.panSpeed = 0.85;
+
+  // 平移目标半径钳制：防止右键拖动把模型完全移出视野，同时同步补偿相机偏移避免角度漂移
+  const MAX_PAN_RADIUS = 3.5;
+  const MAX_PAN_RADIUS_SQ = MAX_PAN_RADIUS * MAX_PAN_RADIUS;
+  const panClampDelta = new THREE.Vector3();
+  const onControlsChange = (): void => {
+    if (controls.target.lengthSq() > MAX_PAN_RADIUS_SQ) {
+      panClampDelta.copy(controls.target);
+      controls.target.setLength(MAX_PAN_RADIUS);
+      panClampDelta.sub(controls.target);
+      camera.position.sub(panClampDelta);
+    }
+  };
+  controls.addEventListener('change', onControlsChange);
+
+  // 标准工程视角预设与平滑缓动过渡
+  const PRESET_POSITIONS: Record<CameraPresetView, readonly [number, number, number]> = {
+    iso: [3.3, 1.8, 5.4],
+    front: [0, 0, 6.5],
+    top: [0, 6.5, 0.22],
+    side: [6.5, 0, 0],
+  };
+  const PRESET_DURATION_MS = 280;
+  let presetAnimId: number | null = null;
+  const cancelPresetAnim = (): void => {
+    if (presetAnimId !== null) {
+      cancelAnimationFrame(presetAnimId);
+      presetAnimId = null;
+    }
+  };
+  controls.addEventListener('start', cancelPresetAnim);
+
+  const setCameraPreset = (view: CameraPresetView): void => {
+    cancelPresetAnim();
+    const coords = PRESET_POSITIONS[view];
+    if (!coords) return;
+
+    const endPos = new THREE.Vector3(coords[0], coords[1], coords[2]);
+    const endTarget = new THREE.Vector3(0, 0, 0);
+    const reducedMotion = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (
+      reducedMotion
+      || disposed
+      || (camera.position.distanceToSquared(endPos) < 1e-5 && controls.target.distanceToSquared(endTarget) < 1e-5)
+    ) {
+      camera.position.copy(endPos);
+      controls.target.copy(endTarget);
+      controls.update();
+      return;
+    }
+
+    const startTarget = controls.target.clone();
+    const startOffset = camera.position.clone().sub(startTarget);
+    const endOffset = endPos.clone().sub(endTarget);
+
+    // 使用球面坐标沿最短弧线插值，避免正视↔侧视切换时相机穿过模型内部
+    const startSph = new THREE.Spherical().setFromVector3(startOffset);
+    const endSph = new THREE.Spherical().setFromVector3(endOffset);
+    let dTheta = endSph.theta - startSph.theta;
+    while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+    while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+
+    const curSph = new THREE.Spherical();
+    const curOffset = new THREE.Vector3();
+    const t0 = performance.now();
+
+    const step = (now: number): void => {
+      if (disposed) {
+        presetAnimId = null;
+        return;
+      }
+      const raw = Math.min(1, (now - t0) / PRESET_DURATION_MS);
+      // easeOutCubic
+      const k = 1 - Math.pow(1 - raw, 3);
+
+      if (raw >= 1) {
+        camera.position.copy(endPos);
+        controls.target.copy(endTarget);
+        controls.update();
+        presetAnimId = null;
+        return;
+      }
+
+      curSph.radius = startSph.radius + (endSph.radius - startSph.radius) * k;
+      curSph.phi = startSph.phi + (endSph.phi - startSph.phi) * k;
+      curSph.theta = startSph.theta + dTheta * k;
+      curSph.makeSafe();
+
+      controls.target.lerpVectors(startTarget, endTarget, k);
+      curOffset.setFromSpherical(curSph);
+      camera.position.copy(controls.target).add(curOffset);
+      controls.update();
+      presetAnimId = requestAnimationFrame(step);
+    };
+
+    presetAnimId = requestAnimationFrame(step);
+  };
 
   // ─────────────────────────────────────────────────────
   // 8. 网格地板：渐变 + 淡出
@@ -331,13 +438,16 @@ export function initThree(container: HTMLElement): ThreeContext {
   // ─────────────────────────────────────────────────────
   // 13. dispose：释放所有场景级 WebGL 资源
   // ─────────────────────────────────────────────────────
-  let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
     // 解绑 context 监听
     renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
     renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored, false);
+    // 停止视角过渡并解绑控制器事件
+    cancelPresetAnim();
+    controls.removeEventListener('change', onControlsChange);
+    controls.removeEventListener('start', cancelPresetAnim);
     // 控制器（内部注册了 domElement 事件）
     controls.dispose();
     // 遍历场景释放 geometry / material / 贴图
@@ -368,7 +478,7 @@ export function initThree(container: HTMLElement): ThreeContext {
   return {
     scene, camera, renderer, composer, controls,
     gridHelper, shadowPlane, axesHelper, refGrid, axisGroup, pmrem, clipPlane,
-    composerRT, bloom, resize, dispose,
+    composerRT, bloom, resize, setCameraPreset, dispose,
     get contextLost() { return contextLost; },
   };
 }
