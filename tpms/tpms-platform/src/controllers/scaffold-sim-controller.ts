@@ -137,7 +137,12 @@ function fmt(v: number): string {
   return Number.isFinite(v) ? v.toPrecision(4) : '—';
 }
 function escapeXml(s: string): string {
-  return s.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>');
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /** 孔径/壁厚直方图 SVG（含 P50 与 300–800 μm 适宜带参考线） */
@@ -248,11 +253,12 @@ function bindMorphoExport(_m: MorphoWithHists): void {
       if (!wrap) return;
       const svgs = wrap.querySelectorAll('svg');
       if (!svgs.length) { flashToast('无分布图可导出'); return; }
-      // 合并两幅 SVG 为一张 PNG（canvas 光栅化）
-      const w = 660, h = 180;
+      // 每幅 SVG 320×160，2× 高清并排：canvas = n×640 × 320（避免越界裁切）
+      const wEach = 640;
+      const hEach = 320;
       const canvas = document.createElement('canvas');
-      canvas.width = w * 2;
-      canvas.height = h * 2;
+      canvas.width = svgs.length * wEach;
+      canvas.height = hEach;
       const ctx2d = canvas.getContext('2d');
       if (!ctx2d) return;
       ctx2d.fillStyle = '#fff';
@@ -263,7 +269,7 @@ function bindMorphoExport(_m: MorphoWithHists): void {
         const url = URL.createObjectURL(blob);
         const img = new Image();
         img.onload = () => {
-          ctx2d.drawImage(img, i * w * 2, 0, w * 2, h * 2);
+          ctx2d.drawImage(img, i * wEach, 0, wEach, hEach);
           URL.revokeObjectURL(url);
           done++;
           if (done === svgs.length) {
@@ -396,13 +402,15 @@ function bindMultiCurveCompare(): void {
   document.getElementById('btn-scaffold-cmp-png')?.addEventListener('click', () => {
     const svg = chart?.querySelector('svg');
     if (!svg) { flashToast('请先加载曲线'); return; }
+    const wAttr = Number(svg.getAttribute('width')) || 640;
+    const hAttr = Number(svg.getAttribute('height')) || 360;
     const blob = new Blob([svg.outerHTML], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
       const canvas = document.createElement('canvas');
-      canvas.width = img.width * 2;
-      canvas.height = img.height * 2;
+      canvas.width = wAttr * 2;
+      canvas.height = hAttr * 2;
       const c = canvas.getContext('2d');
       if (!c) return;
       c.fillStyle = '#fff';

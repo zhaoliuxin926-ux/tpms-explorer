@@ -164,5 +164,24 @@ const ok = (n, cond, info = '') => {
   cleanup();
 }
 
+// ── 3. escapeXml XSS 转义 ──────────────────────────────
+{
+  const { mod: sc, cleanup } = await loadTs('controllers/scaffold-sim-controller.ts');
+  const evilName = '<img onerror=1>.csv';
+  const row = {
+    name: evilName,
+    n: 10,
+    eStar: 1, rp02: 1, plateau: 1, energyW: 1, densStrain: 0.4,
+    metrics: /** @type {any} */ ({}),
+    strain: Float64Array.from([0, 0.1, 0.2]),
+    stress: Float64Array.from([0, 1, 2]),
+  };
+  const svg = sc.renderCompareSvg([row]);
+  ok('xss: SVG 不含未转义 <img', !svg.includes('<img'), 'raw-tag');
+  ok('xss: SVG 含转义 <img', svg.includes('&lt;img'), 'escaped-tag');
+  ok('xss: 无裸 onerror=1>', !svg.includes('onerror=1>'), 'attr');
+  cleanup();
+}
+
 console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

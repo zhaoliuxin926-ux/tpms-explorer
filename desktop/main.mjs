@@ -755,18 +755,27 @@ function registerIpc() {
       // 3) 预填管线脚本（参数数组写盘，无 shell 注入）
       const specMm = specimen != null && Number.isFinite(specimen) ? specimen : periods;
       const boxMm = (2 * Math.PI * Number(periods)).toFixed(2);
+      // 解析真实 sim 目录（优先 resources，其次仓库），写入可覆盖的 TPMS_SIM_DIR
+      const simDirCandidates = [
+        path.join(process.resourcesPath || '', 'sim'),
+        path.join(REPO_ROOT, 'sim'),
+        path.join(REPO_ROOT, '..', 'sim'),
+      ];
+      const simDir = simDirCandidates.find((c) => c && fs.existsSync(path.join(c, 'p1_mesh.py'))) || 'sim';
+      const simDirBat = simDir.replace(/\//g, '\\');
       const bat = [
         '@echo off',
         'REM TPMS scaffold FEA pipeline（预填当前 STL 与试样尺寸）',
         'REM 安全：ABAQUS 会把进程环境转储进 <job>.env — 启动前剥离 key 类环境变量',
-        'REM   set OPENAI_API_KEY=',
-        'REM   set ANTHROPIC_API_KEY=',
-        'REM   set BYO_KEY=',
+        'set OPENAI_API_KEY=',
+        'set ANTHROPIC_API_KEY=',
+        'set BYO_KEY=',
         'set ROOT=%~dp0',
-        'python ..\\..\\..\\sim\\p1_mesh.py "%ROOT%scaffold.stl" --lmax 0.5',
-        'python ..\\..\\..\\sim\\p2_static_setup.py "%ROOT%scaffold.inp"',
+        'if not defined TPMS_SIM_DIR set "TPMS_SIM_DIR=' + simDirBat + '"',
+        'python "%TPMS_SIM_DIR%\\p1_mesh.py" "%ROOT%scaffold.stl" --lmax 0.5',
+        'python "%TPMS_SIM_DIR%\\p2_static_setup.py" "%ROOT%scaffold.inp"',
         'abaqus job=scaffold_static input="%ROOT%scaffold_static.inp" cpus=4 interactive',
-        'python ..\\..\\..\\sim\\p2_extract_csv.py --odb scaffold_static.odb --h ' + boxMm + ' --w ' + boxMm + ' --out "%ROOT%scaffold.csv"',
+        'python "%TPMS_SIM_DIR%\\p2_extract_csv.py" --odb scaffold_static.odb --h ' + boxMm + ' --w ' + boxMm + ' --out "%ROOT%scaffold.csv"',
         'REM 试样总宽 mm（specimen）：' + specMm,
         '',
       ].join('\r\n');
@@ -776,9 +785,10 @@ function registerIpc() {
         '# TPMS scaffold CFD (OpenFOAM) 预填模板',
         'set -euo pipefail',
         'ROOT="$(cd "$(dirname "$0")" && pwd)"',
+        'TPMS_SIM_DIR="${TPMS_SIM_DIR:-' + simDir + '}"',
         '# 剥离 key 类环境变量后再调求解器',
         'unset OPENAI_API_KEY ANTHROPIC_API_KEY BYO_KEY || true',
-        'python "$ROOT/../../../sim/p3_fluid_domain.py" "$ROOT/scaffold.stl" --out "$ROOT/cfd"',
+        'python "$TPMS_SIM_DIR/p3_fluid_domain.py" "$ROOT/scaffold.stl" --out "$ROOT/cfd"',
         '# 可选：p3_openfoam_solve.py（需本机 OpenFOAM）',
         '',
       ].join('\n');
@@ -789,8 +799,10 @@ function registerIpc() {
         'set OPENAI_API_KEY=',
         'set ANTHROPIC_API_KEY=',
         'set BYO_KEY=',
-        'python ..\\..\\..\\sim\\p3_fluid_domain.py "%ROOT%scaffold.stl" --out "%ROOT%cfd"',
-        'python ..\\..\\..\\sim\\p4_comsol_setup.py --stl "%ROOT%scaffold.stl"',
+        'set ROOT=%~dp0',
+        'if not defined TPMS_SIM_DIR set "TPMS_SIM_DIR=' + simDirBat + '"',
+        'python "%TPMS_SIM_DIR%\\p3_fluid_domain.py" "%ROOT%scaffold.stl" --out "%ROOT%cfd"',
+        'python "%TPMS_SIM_DIR%\\p4_comsol_setup.py" --stl "%ROOT%scaffold.stl"',
         '',
       ].join('\r\n');
       fs.writeFileSync(path.join(absDir, 'run_cfd_comsol.bat'), batCfd, 'utf8');
@@ -805,12 +817,13 @@ function registerIpc() {
   ipcMain.handle('tpms:runGeomCheck', async (_e, opts) => {
     try {
       const rel = String(opts?.path ?? '');
-      if (!rel || rel.includes('\0') || rel.includes('..')) {
-        return { ok: false, error: '路径非法' };
+      if (!rel || rel.includes('\0')) return { ok: false, error: '路径非法' };
+      // 严格白名单：可选 <dir>/ + <name>.stl
+      const safeRel = rel.replace(/\\/g, '/');
+      const relRe = /^([a-z0-9][a-z0-9_-]{0,60}\/)?[a-z0-9][a-z0-9_.-]{0,80}\.stl$/i;
+      if (!relRe.test(safeRel) || safeRel.includes('..')) {
+        return { ok: false, error: '路径非法（须为 sim-cases 相对 *.stl）' };
       }
-      // 仅允许 sim-cases 内相对名（scaffold-xxx/scaffold.stl）或已归档 exports
-      const safeRel = path.basename(path.dirname(rel)) === '' ? path.basename(rel) : rel.replace(/\\/g, '/');
-      if (/\.\./.test(safeRel)) return { ok: false, error: '路径非法' };
 
       // 定位 STL：工程 sim-cases 或 Documents/TPMS Exports/sim-cases
       let baseDir;
@@ -823,11 +836,13 @@ function registerIpc() {
       allowPathRoot(baseDir);
       const stlAbs = normalizeSafe(path.join(baseDir, safeRel), { mustExist: true });
 
-      const geomCandidates = [
-        path.join(REPO_ROOT, 'sim', 'p1_geom_check.py'),
-        path.join(process.resourcesPath || '', 'sim', 'p1_geom_check.py'),
-        path.join(REPO_ROOT, '..', 'sim', 'p1_geom_check.py'),
-      ];
+      // 打包版优先 resources/sim
+      const aSim = path.join(REPO_ROOT, 'sim', 'p1_geom_check.py');
+      const bSim = path.join(process.resourcesPath || '', 'sim', 'p1_geom_check.py');
+      const cSim = path.join(REPO_ROOT, '..', 'sim', 'p1_geom_check.py');
+      const geomCandidates = app.isPackaged
+        ? [bSim, aSim, cSim]
+        : [aSim, bSim, cSim];
       const script = geomCandidates.find((c) => c && fs.existsSync(c)) || null;
       if (!script) return { ok: false, error: 'p1_geom_check.py 不存在' };
 
