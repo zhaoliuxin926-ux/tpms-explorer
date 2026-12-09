@@ -7,7 +7,7 @@
  *  - 子进程一律 execFile/spawn 传参数组，shell:false，严禁字符串拼接
  *  - 退出时关闭 HTTP 服务并清理 cae-daemon / CLI 子进程
  */
-import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -1083,15 +1083,113 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// ── 窗口状态记忆 ───────────────────────────────────────
+function windowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+function loadWindowState() {
+  const def = { width: 1440, height: 900, x: undefined, y: undefined, maximized: false };
+  try {
+    const raw = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    if (raw && typeof raw === 'object') {
+      return {
+        width: Number.isFinite(raw.width) ? Math.max(800, Math.min(4000, raw.width)) : def.width,
+        height: Number.isFinite(raw.height) ? Math.max(600, Math.min(3000, raw.height)) : def.height,
+        x: Number.isFinite(raw.x) ? raw.x : undefined,
+        y: Number.isFinite(raw.y) ? raw.y : undefined,
+        maximized: !!raw.maximized,
+      };
+    }
+  } catch { /* 损坏 JSON 静默回落 */ }
+  return def;
+}
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const b = mainWindow.getBounds();
+    const st = {
+      width: b.width, height: b.height, x: b.x, y: b.y,
+      maximized: mainWindow.isMaximized(),
+    };
+    fs.writeFileSync(windowStatePath(), JSON.stringify(st), 'utf8');
+  } catch { /* userData 只读时忽略 */ }
+}
+
+/** 校验窗口矩形与当前显示器工作区有交集（防拔显示器后飞出屏外） */
+function clampToVisibleDisplay(rect) {
+  try {
+    const display = screen.getDisplayMatching({
+      x: rect.x ?? 80, y: rect.y ?? 60,
+      width: rect.width, height: rect.height,
+    });
+    const wa = display.workArea;
+    const x = rect.x ?? wa.x + 40;
+    const y = rect.y ?? wa.y + 40;
+    const overlap = x < wa.x + wa.width && x + rect.width > wa.x
+      && y < wa.y + wa.height && y + rect.height > wa.y;
+    if (!overlap) {
+      return { ...rect, x: wa.x + 40, y: wa.y + 40 };
+    }
+    return { ...rect, x, y };
+  } catch {
+    return { ...rect, x: rect.x ?? 80, y: rect.y ?? 60 };
+  }
+}
+
+// ── .tpmsproj 命令行 / 双击关联打开 ─────────────────────
+let pendingProjectPayload = null;
+
+/** 仅接受后缀 .tpmsproj 且真实存在的普通文件 */
+function extractProjectArg(argv) {
+  for (const a of argv) {
+    if (typeof a !== 'string' || a.startsWith('--')) continue;
+    if (!a.toLowerCase().endsWith('.tpmsproj')) continue;
+    if (a.includes('\0') || a.includes('..')) continue;
+    try {
+      const abs = path.resolve(a);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+      allowPathRoot(abs);
+      const text = fs.readFileSync(normalizeSafe(abs, { mustExist: true }), 'utf8');
+      return { path: abs, text };
+    } catch { /* 跳过非法路径 */ }
+  }
+  return null;
+}
+
+function pushProjectToRenderer(payload) {
+  if (!payload || !mainWindow || mainWindow.isDestroyed()) return;
+  projectPath = payload.path;
+  projectDirty = false;
+  refreshTitle();
+  mainWindow.webContents.send('tpms:project-loaded', { path: payload.path, text: payload.text });
+}
+
 // ── 窗口 ───────────────────────────────────────────────
+function resolveAppIcon() {
+  const candidates = app.isPackaged
+    ? [
+      path.join(process.resourcesPath || '', 'app.asar.unpacked', 'assets', 'icon.ico'),
+      path.join(process.resourcesPath || '', 'assets', 'icon.ico'),
+    ]
+    : [
+      path.join(__dirname, 'assets', 'icon.ico'),
+    ];
+  return candidates.find((c) => c && fs.existsSync(c)) || undefined;
+}
+
 function createWindow() {
+  const st = clampToVisibleDisplay(loadWindowState());
+  const icon = resolveAppIcon();
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
+    width: st.width,
+    height: st.height,
+    ...(st.x !== undefined ? { x: st.x } : {}),
+    ...(st.y !== undefined ? { y: st.y } : {}),
     minWidth: 1024,
     minHeight: 700,
     backgroundColor: '#0b1220',
     title: '未命名工程 — TPMS Explorer',
+    ...(icon ? { icon } : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -1101,6 +1199,7 @@ function createWindow() {
       spellcheck: false,
     },
   });
+  if (st.maximized) mainWindow.maximize();
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
@@ -1117,12 +1216,31 @@ function createWindow() {
   });
 
   if (!appUiRoot || !appOrigin) throw new Error('app UI HTTP 服务未就绪');
+  // 冷启动命令行/双击工程：加载完成后再推送
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (pendingProjectPayload) {
+      pushProjectToRenderer(pendingProjectPayload);
+      pendingProjectPayload = null;
+    }
+  });
   void mainWindow.loadURL(`${appOrigin}/index.html`);
   projectDirty = false;
   refreshTitle();
 
+  // 防抖保存窗口状态
+  let saveTimer = null;
+  const scheduleSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveWindowState, 300);
+  };
+  mainWindow.on('resize', scheduleSave);
+  mainWindow.on('move', scheduleSave);
+  mainWindow.on('maximize', scheduleSave);
+  mainWindow.on('unmaximize', scheduleSave);
+
   // 未保存关闭确认（TPMS_SKIP_CLOSE_CONFIRM=1 跳过以防阻塞自动化）
   mainWindow.on('close', (e) => {
+    saveWindowState();
     if (process.env.TPMS_SKIP_CLOSE_CONFIRM === '1') return;
     if (!projectDirty) return;
     e.preventDefault();
@@ -1157,8 +1275,20 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
+  // 冷启动命令行/双击关联
+  pendingProjectPayload = extractProjectArg(process.argv.slice(1));
+
+  app.on('second-instance', (_e, argv) => {
+    const p = extractProjectArg(argv.slice(1));
+    if (p) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        pushProjectToRenderer(p);
+      } else {
+        pendingProjectPayload = p;
+      }
+    } else if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
@@ -1181,6 +1311,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    saveWindowState();
     if (process.platform !== 'darwin') app.quit();
   });
 

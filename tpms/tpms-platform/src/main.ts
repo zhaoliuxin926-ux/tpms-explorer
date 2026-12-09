@@ -69,6 +69,7 @@ import {
   probeLocalToolchain, getCaeDaemonBaseUrl, startCaeDaemon, stopCaeDaemon,
 } from './platform/runtime-adapter';
 import { morphoFromVoxels, bindScaffoldSim } from './controllers/scaffold-sim-controller';
+import { bindFileDrop } from './ui/file-drop';
 import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
 import {
   updateFormulaDisplay,
@@ -3747,6 +3748,9 @@ function bindShareAndExport(): void { // 分享链接与 URL
       });
     }
   }
+
+  // R2：拖拽 .tpmsproj 打开（仅该后缀，不抢 CSV/STL 拖放）
+  bindFileDrop(applyDesignFile);
 
   // ── Desktop 工程闭环（M3）：保存/打开 .tpmsproj + 菜单 + 标题脏标记 ──
   {

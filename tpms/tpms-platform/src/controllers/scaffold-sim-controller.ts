@@ -360,7 +360,7 @@ async function runGeomCheck(): Promise<void> {
   }
   // 仅允许刚生成的 / 安全根内的 stl：用默认名定位
   const s = getState();
-  const name = `scaffold-${s.type}-p${s.porosity}-k${s.cellSize}/scaffold.stl`;
+  const name = `scaffold-${s.type}-p${s.porosity}-k${s.cellSize}${scaffoldNameSuffix(s)}/scaffold.stl`;
   logScaffold(`Gmsh 质检 ${name} …`);
   try {
     const r = await d.runGeomCheck({ path: name });

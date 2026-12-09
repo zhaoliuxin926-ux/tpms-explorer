@@ -347,8 +347,85 @@ else bad('②b STL 导出', JSON.stringify(stlNote));
 
 await page.screenshot({ path: path.join(SHOTS, '02-desktop-save-export.png') });
 
-// ── ⑥ 退出零残留 ─────────────────────────────────────
-await app.close();
+// ── ⑮ 自定义图标（合法 ICO 头）────────────────────────
+{
+  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+  if (fs.existsSync(iconPath)) {
+    const buf = fs.readFileSync(iconPath);
+    const headOk = buf.length > 4 && buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && buf[3] === 0;
+    if (headOk && buf.length > 1024) ok('⑮ icon.ico 合法 ICO 头且 >1KB', `${buf.length} B`);
+    else bad('⑮ icon.ico', `head=${buf.slice(0, 4).join(',')} size=${buf.length}`);
+  } else {
+    bad('⑮ icon.ico 不存在', iconPath);
+  }
+}
+
+// ── ⑯ 命令行/双击关联打开 .tpmsproj ────────────────────
+{
+  // 单实例锁：须先关主实例再拉起带参第二实例
+  await app.close();
+  await new Promise((r) => setTimeout(r, 1500));
+
+  const projPath = path.join(TMP, 'cli-open-test.tpmsproj');
+  const design = {
+    format: 'tpms-design/1.0',
+    platform: 'TPMS Explorer v1.4.0',
+    savedAt: new Date().toISOString(),
+    formula: '',
+    state: {
+      type: 'schwarz',
+      porosity: 62,
+      cellSize: 4,
+      structureMode: 'solid_network',
+      material: 'tc4',
+      model: 'surface',
+    },
+    notCaptured: [],
+    importHint: 'r2-cli-open',
+  };
+  fs.writeFileSync(projPath, JSON.stringify(design, null, 2), 'utf8');
+  const secondArgs = (opts.exe || useUnpacked) ? [projPath] : [__dirname, projPath];
+  const app2 = await electron.launch({
+    executablePath: launchOpts.executablePath,
+    args: secondArgs,
+    cwd: launchOpts.cwd,
+    env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1', TPMS_SKIP_CLOSE_CONFIRM: '1' },
+  });
+  const page2 = await app2.firstWindow();
+  page2.setDefaultTimeout(60000);
+  await page2.waitForSelector('canvas', { timeout: 60000 });
+  await page2.waitForTimeout(5000);
+  const st2 = await page2.evaluate(() => {
+    const por = document.getElementById('porosity');
+    return {
+      title: document.title,
+      porosity: por ? String(por.value) : '',
+      typeBadge: document.title,
+    };
+  });
+  const okType = /schwarz/i.test(st2.title) || /schwarz/i.test(st2.typeBadge);
+  const okPor = st2.porosity === '62';
+  const okStar = !/\*/.test(st2.title);
+  if (okType && okPor && okStar) {
+    ok('⑯ 命令行打开 .tpmsproj 恢复状态', JSON.stringify(st2));
+  } else {
+    bad('⑯ 命令行打开 .tpmsproj', JSON.stringify({ st2, okType, okPor, okStar }));
+  }
+  const r2Shot = path.join(REPO_ROOT, 'tpms', '.verify', 'shots', 'r2', '01-desktop-r2.png');
+  try {
+    fs.mkdirSync(path.dirname(r2Shot), { recursive: true });
+    await page2.screenshot({ path: r2Shot });
+    console.log('shot r2', r2Shot);
+  } catch (e) {
+    console.log('r2 shot warn', e instanceof Error ? e.message : String(e));
+    await page2.screenshot({ path: path.join(SHOTS, '01-desktop-r2.png') });
+  }
+  await app2.close();
+  await new Promise((r) => setTimeout(r, 1500));
+  try { fs.unlinkSync(projPath); } catch { /* ignore */ }
+}
+
+// ── ⑥ 退出零残留（主实例与 CLI 打开实例均已关闭）──────
 await new Promise((r) => setTimeout(r, 2000));
 let leftover = '';
 try {
