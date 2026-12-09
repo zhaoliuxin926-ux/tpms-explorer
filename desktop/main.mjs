@@ -30,6 +30,7 @@ const allowedRoots = new Set([
 let mainWindow = null;
 let projectPath = null;
 let projectDirty = false;
+let closeAfterSave = false;
 let caeDaemon = null;
 let caeDaemonUrl = null;
 let appUiRoot = null;
@@ -438,7 +439,10 @@ function registerIpc() {
           defaultPath: suggested.endsWith('.tpmsproj') ? suggested : `${suggested}.tpmsproj`,
           filters: [{ name: 'TPMS 工程', extensions: ['tpmsproj', 'json'] }],
         });
-        if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+        if (r.canceled || !r.filePath) {
+          closeAfterSave = false; // 用户取消对话框：保留窗口
+          return { ok: false, canceled: true };
+        }
         target = r.filePath;
         // 仅主进程原生对话框可写入 allowedRoots / projectPath
         allowPathRoot(target);
@@ -448,8 +452,16 @@ function registerIpc() {
       projectPath = abs;
       projectDirty = false;
       refreshTitle();
+      // 关闭确认「保存」分支：写盘成功后才关窗；取消/失败则保留窗口
+      if (closeAfterSave) {
+        closeAfterSave = false;
+        setImmediate(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+        });
+      }
       return { ok: true, path: abs };
     } catch (e) {
+      closeAfterSave = false;
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   });
@@ -857,14 +869,9 @@ function createWindow() {
     });
     if (choice === 2) return; // 取消
     if (choice === 0) {
+      // 保存后关窗：由 saveProject 成功回调触发 destroy，避免 400ms 强杀丢稿
+      closeAfterSave = true;
       mainWindow.webContents.send('tpms:menu-save');
-      // 保存对话框为异步 IPC；稍后再关（用户可在保存完成前改主意）
-      setTimeout(() => {
-        if (!mainWindow.isDestroyed()) {
-          projectDirty = false;
-          mainWindow.destroy();
-        }
-      }, 400);
       return;
     }
     // 放弃改动

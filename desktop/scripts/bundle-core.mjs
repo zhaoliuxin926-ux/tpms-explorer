@@ -6,8 +6,7 @@
  * 产物：desktop/generated/tpms-core.bundle.mjs（gitignored）
  */
 import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -28,15 +27,13 @@ async function main() {
   const entryFile = path.join(OUT_DIR, '.core-entry.ts');
   writeFileSync(entryFile, entryCode, 'utf8');
 
-  // rolldown：tpms-platform 的 vite 传递依赖。路径含空格时 Windows 需引号包裹；
-  // 全部路径为构建期常量（非用户输入），与 core-loader 运行时打包同一模式。
-  const bin = path.join(PLATFORM, 'node_modules', '.bin', process.platform === 'win32' ? 'rolldown.cmd' : 'rolldown');
-  if (!existsSync(bin)) {
-    throw new Error(`rolldown 不存在：${bin}（先 cd tpms/tpms-platform && npm install）`);
+  // rolldown：直接以 node 跑 cli.mjs（参数数组 + shell:false，无任何 shell 拼接）
+  const cliJs = path.join(PLATFORM, 'node_modules', 'rolldown', 'bin', 'cli.mjs');
+  if (!existsSync(cliJs)) {
+    throw new Error(`rolldown cli.mjs 不存在：${cliJs}（先 cd tpms/tpms-platform && npm install）`);
   }
-  const cmdLine = `"${bin}" "${entryFile}" --format esm --file "${OUT_FILE}"`;
-  const r = spawnSync(cmdLine, {
-    shell: true,
+  const r = spawnSync(process.execPath, [cliJs, entryFile, '--format', 'esm', '--file', OUT_FILE], {
+    shell: false,
     encoding: 'utf8',
     cwd: PLATFORM,
   });
@@ -44,7 +41,6 @@ async function main() {
   if (r.status !== 0) {
     throw new Error(`rolldown 打包失败:\n${r.stdout || ''}\n${r.stderr || ''}`);
   }
-  const { statSync } = await import('node:fs');
   const st = statSync(OUT_FILE);
   console.log(`✓ tpms-core.bundle.mjs → ${OUT_FILE} (${st.size.toLocaleString()} bytes)`);
 }
