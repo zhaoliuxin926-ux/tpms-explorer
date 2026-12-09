@@ -643,6 +643,224 @@ function registerIpc() {
     }
   });
 
+  // ── P2 骨支架算例包 / Gmsh 质检（白名单 + normalizeSafe + shell:false）──
+  const SCAFFOLD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,60}$/i;
+  const TYPE_RE = /^[a-z0-9_-]{1,40}$/i;
+
+  ipcMain.handle('tpms:exportScaffoldCase', async (_e, params) => {
+    try {
+      const type = String(params?.type ?? '');
+      const porosity = Number(params?.porosity);
+      const periods = Number(params?.periods);
+      const mode = String(params?.mode ?? 'solid_network');
+      const container = String(params?.container ?? 'cube');
+      const scaffoldName = String(params?.scaffoldName ?? 'scaffold-case');
+      if (!TYPE_RE.test(type) || !TYPE_RE.test(mode) || !TYPE_RE.test(container)) {
+        return { ok: false, error: 'type/mode/container 参数非法' };
+      }
+      if (!SCAFFOLD_NAME_RE.test(scaffoldName)) return { ok: false, error: 'scaffoldName 非法' };
+      if (!Number.isFinite(porosity) || !Number.isInteger(periods) || periods < 1 || periods > 12) {
+        return { ok: false, error: 'porosity/periods 非法' };
+      }
+      const specimen = params?.specimenSizeMm == null ? null : Number(params?.specimenSizeMm);
+
+      // 落盘目录：工程 sim-cases/<name>/ 或 Documents/TPMS Exports/sim-cases/<name>/
+      let baseDir;
+      if (projectPath) {
+        baseDir = path.join(path.dirname(projectPath), 'sim-cases');
+      } else {
+        const docsRoot = app.getPath('documents');
+        allowPathRoot(docsRoot);
+        baseDir = path.join(docsRoot, 'TPMS Exports', 'sim-cases');
+      }
+      fs.mkdirSync(baseDir, { recursive: true });
+      allowPathRoot(baseDir);
+      const outDir = path.join(baseDir, path.basename(scaffoldName));
+      fs.mkdirSync(outDir, { recursive: true });
+      const absDir = normalizeSafe(outDir);
+      const stlPath = normalizeSafe(path.join(absDir, 'scaffold.stl'));
+
+      // 1) 水密 STL（CLI mesh，fail-closed）
+      const cli = repoTpmCli();
+      const meshArgs = [
+        cli, 'mesh',
+        '--type', type,
+        '--porosity', String(porosity),
+        '--periods', String(periods),
+        '--resolution', '96',
+        '--mode', mode,
+        '--container', container,
+        '--out', stlPath,
+        '--json',
+      ];
+      if (specimen != null && Number.isFinite(specimen)) {
+        meshArgs.push('--specimen-size', String(specimen));
+      }
+      const meshRes = await new Promise((resolve) => {
+        const child = spawn(process.execPath, meshArgs, {
+          shell: false,
+          cwd: path.dirname(cli),
+          env: { ...sanitizedEnv(), ...prebundledCoreEnvFor(cli), ELECTRON_RUN_AS_NODE: '1' },
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        trackChild(child);
+        let stdout = '', stderr = '';
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('error', (err) => resolve({ code: -1, stdout, stderr: stderr + String(err) }));
+        child.on('exit', (code) => resolve({ code: code ?? -1, stdout, stderr }));
+      });
+      let meshJson = null;
+      try {
+        const i = meshRes.stdout.indexOf('{');
+        if (i >= 0) meshJson = JSON.parse(meshRes.stdout.slice(i));
+      } catch { /* ignore */ }
+      const watertight = meshJson?.watertight === true;
+      if (meshRes.code !== 0 || !watertight) {
+        return {
+          ok: false,
+          error: `STL 水密门未过（exit=${meshRes.code}）：${(meshRes.stderr || meshRes.stdout || '').slice(0, 280)}`,
+          watertight: false,
+        };
+      }
+
+      // 2) case-manifest.json（设计参数 + 形态学摘要若 CLI 给出 + 水密审计）
+      const manifest = {
+        format: 'tpms-scaffold-case/1.0',
+        savedAt: new Date().toISOString(),
+        design: {
+          type, porosity, periods, mode, container,
+          specimenSizeMm: specimen,
+        },
+        mesh: {
+          file: 'scaffold.stl',
+          bytes: meshJson?.fileBytes ?? (fs.existsSync(stlPath) ? fs.statSync(stlPath).size : 0),
+          watertight,
+          audit: meshJson?.audit ?? null,
+          resolution: 96,
+        },
+        morphometry: {
+          note: 'Tb.Th/Tb.Sp/BV/TV 请在平台「制造检查」跑形态学直方图后回填；此处记录 STL 水密审计与设计参数',
+          porosityEstimate: meshJson?.porosityEstimate ?? null,
+        },
+        pipeline: {
+          fea: 'run_abaqus_compression.bat',
+          cfdOf: 'run_cfd_openfoam.sh',
+          cfdComsol: 'run_cfd_comsol.bat',
+        },
+      };
+      fs.writeFileSync(path.join(absDir, 'case-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+      // 3) 预填管线脚本（参数数组写盘，无 shell 注入）
+      const specMm = specimen != null && Number.isFinite(specimen) ? specimen : periods;
+      const boxMm = (2 * Math.PI * Number(periods)).toFixed(2);
+      const bat = [
+        '@echo off',
+        'REM TPMS scaffold FEA pipeline（预填当前 STL 与试样尺寸）',
+        'REM 安全：ABAQUS 会把进程环境转储进 <job>.env — 启动前剥离 key 类环境变量',
+        'REM   set OPENAI_API_KEY=',
+        'REM   set ANTHROPIC_API_KEY=',
+        'REM   set BYO_KEY=',
+        'set ROOT=%~dp0',
+        'python ..\\..\\..\\sim\\p1_mesh.py "%ROOT%scaffold.stl" --lmax 0.5',
+        'python ..\\..\\..\\sim\\p2_static_setup.py "%ROOT%scaffold.inp"',
+        'abaqus job=scaffold_static input="%ROOT%scaffold_static.inp" cpus=4 interactive',
+        'python ..\\..\\..\\sim\\p2_extract_csv.py --odb scaffold_static.odb --h ' + boxMm + ' --w ' + boxMm + ' --out "%ROOT%scaffold.csv"',
+        'REM 试样总宽 mm（specimen）：' + specMm,
+        '',
+      ].join('\r\n');
+      fs.writeFileSync(path.join(absDir, 'run_abaqus_compression.bat'), bat, 'utf8');
+      const sh = [
+        '#!/usr/bin/env bash',
+        '# TPMS scaffold CFD (OpenFOAM) 预填模板',
+        'set -euo pipefail',
+        'ROOT="$(cd "$(dirname "$0")" && pwd)"',
+        '# 剥离 key 类环境变量后再调求解器',
+        'unset OPENAI_API_KEY ANTHROPIC_API_KEY BYO_KEY || true',
+        'python "$ROOT/../../../sim/p3_fluid_domain.py" "$ROOT/scaffold.stl" --out "$ROOT/cfd"',
+        '# 可选：p3_openfoam_solve.py（需本机 OpenFOAM）',
+        '',
+      ].join('\n');
+      fs.writeFileSync(path.join(absDir, 'run_cfd_openfoam.sh'), sh, { encoding: 'utf8', mode: 0o755 });
+      const batCfd = [
+        '@echo off',
+        'REM TPMS scaffold CFD (COMSOL) 预填模板',
+        'set OPENAI_API_KEY=',
+        'set ANTHROPIC_API_KEY=',
+        'set BYO_KEY=',
+        'python ..\\..\\..\\sim\\p3_fluid_domain.py "%ROOT%scaffold.stl" --out "%ROOT%cfd"',
+        'python ..\\..\\..\\sim\\p4_comsol_setup.py --stl "%ROOT%scaffold.stl"',
+        '',
+      ].join('\r\n');
+      fs.writeFileSync(path.join(absDir, 'run_cfd_comsol.bat'), batCfd, 'utf8');
+
+      const files = fs.readdirSync(absDir);
+      return { ok: true, dir: absDir, files, watertight: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  ipcMain.handle('tpms:runGeomCheck', async (_e, opts) => {
+    try {
+      const rel = String(opts?.path ?? '');
+      if (!rel || rel.includes('\0') || rel.includes('..')) {
+        return { ok: false, error: '路径非法' };
+      }
+      // 仅允许 sim-cases 内相对名（scaffold-xxx/scaffold.stl）或已归档 exports
+      const safeRel = path.basename(path.dirname(rel)) === '' ? path.basename(rel) : rel.replace(/\\/g, '/');
+      if (/\.\./.test(safeRel)) return { ok: false, error: '路径非法' };
+
+      // 定位 STL：工程 sim-cases 或 Documents/TPMS Exports/sim-cases
+      let baseDir;
+      if (projectPath) baseDir = path.join(path.dirname(projectPath), 'sim-cases');
+      else {
+        const docsRoot = app.getPath('documents');
+        allowPathRoot(docsRoot);
+        baseDir = path.join(docsRoot, 'TPMS Exports', 'sim-cases');
+      }
+      allowPathRoot(baseDir);
+      const stlAbs = normalizeSafe(path.join(baseDir, safeRel), { mustExist: true });
+
+      const geomCandidates = [
+        path.join(REPO_ROOT, 'sim', 'p1_geom_check.py'),
+        path.join(process.resourcesPath || '', 'sim', 'p1_geom_check.py'),
+        path.join(REPO_ROOT, '..', 'sim', 'p1_geom_check.py'),
+      ];
+      const script = geomCandidates.find((c) => c && fs.existsSync(c)) || null;
+      if (!script) return { ok: false, error: 'p1_geom_check.py 不存在' };
+
+      return await new Promise((resolve) => {
+        const child = spawn(process.platform === 'win32' ? 'python' : 'python3', [script, stlAbs], {
+          shell: false,
+          cwd: path.dirname(script),
+          env: sanitizedEnv(),
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        trackChild(child);
+        let stdout = '', stderr = '';
+        const timer = setTimeout(() => {
+          try { child.kill('SIGTERM'); } catch { /* ignore */ }
+          resolve({ ok: false, error: '质检超时（120s）', stdout, stderr });
+        }, 120_000);
+        child.stdout.on('data', (d) => { stdout += d.toString(); });
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          resolve({ ok: false, error: String(err), stdout, stderr });
+        });
+        child.on('exit', (code) => {
+          clearTimeout(timer);
+          resolve({ ok: code === 0, stdout, stderr, error: code === 0 ? undefined : `exit=${code}` });
+        });
+      });
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
   ipcMain.handle('tpms:markDirty', (_e, opts) => {
     projectDirty = !!opts?.dirty;
     refreshTitle();

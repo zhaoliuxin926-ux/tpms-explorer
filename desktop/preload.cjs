@@ -26,6 +26,8 @@ const api = {
   markDirty: (dirty) => ipcRenderer.invoke('tpms:markDirty', { dirty: !!dirty }),
   setProjectLabel: (label) => ipcRenderer.invoke('tpms:setProjectLabel', { label: String(label || '') }),
   showItemInFolder: (p) => ipcRenderer.invoke('tpms:showItemInFolder', { path: String(p || '') }),
+  exportScaffoldCase: (opts) => ipcRenderer.invoke('tpms:exportScaffoldCase', opts),
+  runGeomCheck: (opts) => ipcRenderer.invoke('tpms:runGeomCheck', opts),
 
   onNavigate: (handler) => {
     if (typeof handler !== 'function') return;

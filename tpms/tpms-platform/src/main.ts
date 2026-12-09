@@ -68,6 +68,7 @@ import {
   onDesktopNavigate, onDesktopMenuSave, onDesktopProjectLoaded, markCleanAfterLoad,
   probeLocalToolchain, getCaeDaemonBaseUrl, startCaeDaemon, stopCaeDaemon,
 } from './platform/runtime-adapter';
+import { morphoFromVoxels, bindScaffoldSim } from './controllers/scaffold-sim-controller';
 import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
 import {
   updateFormulaDisplay,
@@ -553,6 +554,7 @@ registerSimController({
   loadDigitalTwin,
 });
 bindPlasticityButtons();
+bindScaffoldSim();
 registerExportController({
   requestRender,
   scheduleRebuild,
@@ -865,6 +867,8 @@ function bindManufacturingCard(): void {
         + '孔隙连通：主域占 ' + (rep.mainPoreFraction * 100).toFixed(1) + '%\n'
         + '体素 R=' + rep.R + '（h=' + rep.voxelSizeMm.toFixed(4) + ' mm，量化误差量级=h）'
         + warnTxt;
+      // P2 形态学分布直方图（制造检查结果区内卡片，非独立 .sect）
+      try { morphoFromVoxels(vox.solid, Rmfg, hMm); } catch { /* 分布图失败不阻断检查 */ }
       taskFlow.mfgSig = geometryStateKey(s);
       refreshTaskFlow();
     } catch (err) {

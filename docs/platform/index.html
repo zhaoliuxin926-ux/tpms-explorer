@@ -1184,7 +1184,7 @@ window.addEventListener('error', function(e) {
   }
 }, true);
 </script>
-  <script type="module" crossorigin src="./assets/index-BEKjAGc-.js"></script>
+  <script type="module" crossorigin src="./assets/index-Dr35pfmG.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-DK3Fl9T5.js">
   <link rel="modulepreload" crossorigin href="./assets/gibson-ashby-CfdDFGgz.js">
   <link rel="modulepreload" crossorigin href="./assets/inverse-design-B5GZY3TP.js">
@@ -1192,6 +1192,7 @@ window.addEventListener('error', function(e) {
   <link rel="modulepreload" crossorigin href="./assets/three-uZGpCf0b.js">
   <link rel="modulepreload" crossorigin href="./assets/equation-parser-BZvYlD_R.js">
   <link rel="modulepreload" crossorigin href="./assets/stress-driven-field-Cddu_dzQ.js">
+  <link rel="modulepreload" crossorigin href="./assets/experimental-fit-BVfNbZgB.js">
 </head>
 <body>
 <div id="loader" class="loader-overlay">
@@ -1739,6 +1740,15 @@ window.addEventListener('error', function(e) {
           </div>
           <button class="btn" id="btn-mfg" style="width:100%;margin-top:6px">运行制造检查</button>
           <div class="field-note" id="mfg-result" style="display:none;white-space:pre-line"></div>
+          <!-- 形态学分布卡片（P2，挂在制造检查结果区内，非独立 .sect） -->
+          <div id="morpho-card" style="display:none;margin-top:10px">
+            <div class="field-note" id="morpho-summary" style="white-space:pre-line"></div>
+            <div id="morpho-hists" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"></div>
+            <div class="opt-row" style="grid-template-columns:1fr 1fr;gap:6px;margin-top:6px">
+              <button class="btn" id="btn-morpho-csv">导出形态学 CSV</button>
+              <button class="btn" id="btn-morpho-png">导出分布图 PNG</button>
+            </div>
+          </div>
         </div>
       </details>
 
@@ -2022,6 +2032,26 @@ window.addEventListener('error', function(e) {
           </div>
           <div class="field-note" id="toolchain-status">未探测</div>
           <div class="model-desc" id="toolchain-note">桌面版可探测本机 Python / Gmsh / ABAQUS / OpenFOAM / COMSOL，并托管 cae-daemon 生命周期。浏览器版无本地进程权限。</div>
+        </div>
+      </details>
+
+      <!-- 骨支架仿真工作台（P2，桌面版；非 .sect，不计入 ui_jump 31 门） -->
+      <details class="toolchain-panel" id="panel-scaffold-sim" style="display:none">
+        <summary class="sect-h">骨支架仿真工作台（桌面版）</summary>
+        <div class="field">
+          <div class="field-note">仿生骨支架科研闭环：一键 FEA/CFD 算例包 · 本机 Gmsh 质检 · 多组压缩曲线对比。</div>
+          <div class="opt-row" style="grid-template-columns:1fr 1fr;gap:6px">
+            <button class="opt" id="btn-scaffold-case">生成 FEA/CFD 算例包</button>
+            <button class="opt" id="btn-scaffold-geom">Gmsh 网格质检</button>
+          </div>
+          <div class="opt-row" style="grid-template-columns:1fr auto auto;gap:6px;margin-top:6px">
+            <input type="file" id="scaffold-csv-input" accept=".csv,.txt" multiple aria-label="压缩曲线 CSV（可多选）">
+            <button class="opt" id="btn-scaffold-cmp-png">对比图 PNG</button>
+            <button class="opt" id="btn-scaffold-cmp-md">汇总表 MD</button>
+          </div>
+          <div class="field-note" id="scaffold-sim-log" style="display:none;white-space:pre-line;max-height:180px;overflow:auto"></div>
+          <div id="scaffold-cmp-chart" style="margin-top:8px"></div>
+          <div id="scaffold-cmp-table" style="margin-top:6px"></div>
         </div>
       </details>
 

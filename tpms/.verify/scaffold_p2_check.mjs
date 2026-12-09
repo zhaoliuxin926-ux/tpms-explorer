@@ -1,0 +1,168 @@
+/**
+ * scaffold_p2_check.mjs — P2 专项单测（不进 50 门 SCHEDULE）
+ * 1) computeMorphometryWithHistograms 直方图归一/分位/均值一致性
+ * 2) 多曲线 CSV 解析与非法拒收
+ */
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(__dirname, '../..');
+const PLATFORM = path.join(REPO, 'tpms/tpms-platform');
+
+// 经 core-loader 同款 rolldown 临时 bundle 加载 TS 内核
+async function loadTs(modRel) {
+  const { spawnSync } = await import('node:child_process');
+  const { writeFileSync, existsSync, rmSync, mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(path.join(tmpdir(), 'p2check-'));
+  const entry = path.join(dir, 'entry.ts');
+  const bundle = path.join(dir, 'bundle.mjs');
+  const abs = path.join(PLATFORM, 'src', modRel);
+  writeFileSync(entry, `export * from ${JSON.stringify(abs)};\n`, 'utf8');
+  const cliJs = path.join(PLATFORM, 'node_modules', 'rolldown', 'bin', 'cli.mjs');
+  const r = spawnSync(process.execPath, [cliJs, entry, '--format', 'esm', '--file', bundle], {
+    shell: false,
+    encoding: 'utf8',
+    cwd: PLATFORM,
+  });
+  if (r.status !== 0) {
+    throw new Error('rolldown 失败: ' + (r.stderr || r.stdout || ''));
+  }
+  const mod = await import(pathToFileURL(bundle).href);
+  return { mod, cleanup: () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* */ } } };
+}
+
+let pass = 0, fail = 0;
+const ok = (n, cond, info = '') => {
+  if (cond) { pass++; console.log('PASS', n, info); }
+  else { fail++; console.log('FAIL', n, info); }
+};
+
+// ── 1. 形态学直方图 ─────────────────────────────────────
+{
+  const { mod: bm, cleanup } = await loadTs('physics/bone-morphometry.ts');
+  // 均匀 Gyroid 体素（R=24）
+  const R = 24;
+  const binary = new Uint8Array(R * R * R);
+  for (let z = 0; z < R; z++) {
+    for (let y = 0; y < R; y++) {
+      for (let x = 0; x < R; x++) {
+        const v = Math.sin(x / R * Math.PI * 2) + Math.sin(y / R * Math.PI * 2) + Math.sin(z / R * Math.PI * 2);
+        binary[x + y * R + z * R * R] = v > 0 ? 1 : 0;
+      }
+    }
+  }
+  const voxelMm = 0.1;
+  const withH = bm.computeMorphometryWithHistograms({ binary, R, voxelMm }, 12);
+  const base = bm.computeMorphometry({ binary, R, voxelMm });
+
+  ok('morpho: computeMorphometry 返回值向后兼容', typeof base.tbThMm === 'number' && typeof base.bvTv === 'number');
+  ok('morpho: poreDist.fractions Σ≈1',
+    Math.abs(withH.poreDist.fractions.reduce((s, v) => s + v, 0) - 1) < 1e-6,
+    `sum=${withH.poreDist.fractions.reduce((s, v) => s + v, 0)}`);
+  ok('morpho: wallDist.fractions Σ≈1',
+    Math.abs(withH.wallDist.fractions.reduce((s, v) => s + v, 0) - 1) < 1e-6);
+  ok('morpho: pore P10≤P50≤P90',
+    withH.poreDist.p10Mm <= withH.poreDist.p50Mm && withH.poreDist.p50Mm <= withH.poreDist.p90Mm,
+    `${withH.poreDist.p10Mm}<=${withH.poreDist.p50Mm}<=${withH.poreDist.p90Mm}`);
+  ok('morpho: wall P10≤P50≤P90',
+    withH.wallDist.p10Mm <= withH.wallDist.p50Mm && withH.wallDist.p50Mm <= withH.wallDist.p90Mm);
+  ok('morpho: 均值与 computeMorphometry 一致 Tb.Th',
+    Math.abs(withH.tbThMm - base.tbThMm) < 1e-12 && Math.abs(withH.wallDist.meanMm - base.tbThMm) < 1e-9,
+    `${withH.wallDist.meanMm} vs ${base.tbThMm}`);
+  ok('morpho: 均值与 computeMorphometry 一致 Tb.Sp',
+    Math.abs(withH.tbSpMm - base.tbSpMm) < 1e-12 && Math.abs(withH.poreDist.meanMm - base.tbSpMm) < 1e-9);
+  ok('morpho: bins 长度=binCount', withH.poreDist.bins.length === 12 && withH.wallDist.bins.length === 12);
+
+  // 空心立方（壳体）
+  const Rc = 16;
+  const shell = new Uint8Array(Rc * Rc * Rc);
+  for (let z = 0; z < Rc; z++) {
+    for (let y = 0; y < Rc; y++) {
+      for (let x = 0; x < Rc; x++) {
+        const edge = x < 2 || y < 2 || z < 2 || x >= Rc - 2 || y >= Rc - 2 || z >= Rc - 2;
+        shell[x + y * Rc + z * Rc * Rc] = edge ? 1 : 0;
+      }
+    }
+  }
+  const shellH = bm.computeMorphometryWithHistograms({ binary: shell, R: Rc, voxelMm: 0.2 }, 8);
+  ok('morpho: 空心立方 pore Σ≈1',
+    Math.abs(shellH.poreDist.fractions.reduce((s, v) => s + v, 0) - 1) < 1e-6);
+  ok('morpho: 空心立方 wall Σ≈1',
+    Math.abs(shellH.wallDist.fractions.reduce((s, v) => s + v, 0) - 1) < 1e-6);
+  cleanup();
+}
+
+// ── 2. 多曲线 CSV 解析 ──────────────────────────────────
+{
+  const { mod: fit, cleanup } = await loadTs('physics/experimental-fit.ts');
+  // 合成 2 条压缩曲线：短 toe + 长线性弹性 + 屈服峰 + 平台 + 轻微致密化，ε 到 0.5
+  function synth(name, e, rp, plateau) {
+    const lines = ['strain,stress'];
+    for (let i = 0; i <= 125; i++) {
+      const x = i * 0.004;
+      let y;
+      if (x < 0.002) {
+        y = 200 * x * x * 50; // toe 二次
+      } else if (x < 0.012) {
+        // 纯线性弹性（足够长的高质量窗）
+        y = e * (x - 0.002) + 200 * 0.002 * 0.002 * 50;
+      } else if (x < 0.016) {
+        const t = (x - 0.012) / 0.004;
+        const y0 = e * (0.012 - 0.002) + 200 * 0.002 * 0.002 * 50;
+        y = y0 + (rp * 1.25 - y0) * t;
+      } else if (x < 0.024) {
+        const t = (x - 0.016) / 0.008;
+        const yPeak = rp * 1.25;
+        y = yPeak + (plateau - yPeak) * t;
+      } else if (x < 0.35) {
+        y = plateau * (1 + 0.15 * (x - 0.024));
+      } else {
+        y = plateau * (1 + 0.15 * (0.35 - 0.024)) * (1 + 6 * (x - 0.35) ** 2);
+      }
+      lines.push(`${x},${y}`);
+    }
+    return { name, text: lines.join('\n') };
+  }
+  const files = [
+    synth('a.csv', 2000, 40, 30),
+    synth('b.csv', 3000, 50, 45),
+  ];
+  // 与 controller 同源逻辑：fitExperimentalCurve 逐份
+  const rows = [];
+  const errors = [];
+  for (const f of files) {
+    try {
+      const r = fit.fitExperimentalCurve({ text: f.text, inputType: 'strain-stress' });
+      rows.push({ name: f.name, m: r.metrics });
+    } catch (e) {
+      errors.push({ name: f.name, error: String(e) });
+    }
+  }
+  ok('multi: 合成双曲线解析成功', rows.length === 2 && errors.length === 0,
+    `rows=${rows.length} errors=${JSON.stringify(errors)}`);
+  ok('multi: E* 为正有限', rows.every((r) => Number.isFinite(r.m.elasticModulusE) && r.m.elasticModulusE > 0));
+  ok('multi: σpl 为正有限', rows.every((r) => Number.isFinite(r.m.plateauStress) && r.m.plateauStress > 0));
+
+  // 非法 CSV
+  let rejected = false;
+  try {
+    fit.fitExperimentalCurve({ text: 'strain,stress\n1,2\n', inputType: 'strain-stress' });
+  } catch {
+    rejected = true;
+  }
+  ok('multi: 非法 CSV（点不足）拒收', rejected);
+  let rejected2 = false;
+  try {
+    fit.fitExperimentalCurve({ text: 'not,a,curve\nfoo,bar,baz\n', inputType: 'strain-stress' });
+  } catch {
+    rejected2 = true;
+  }
+  ok('multi: 非数值 CSV 拒收', rejected2);
+  cleanup();
+}
+
+console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);
+process.exit(fail ? 1 : 0);

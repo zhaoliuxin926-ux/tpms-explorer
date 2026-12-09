@@ -128,3 +128,119 @@ export function computeSMIFromMesh(
   const smi = areaSum > 0 ? (6 * devSum) / areaSum : 0;
   return smi;
 }
+
+// ── 形态学分布直方图（P2：论文出图；复用 exactEDT，零重复 EDT）──
+
+export interface DistHistogram {
+  /** bin 左边界（mm） */
+  bins: number[];
+  counts: number[];
+  fractions: number[];
+  p10Mm: number;
+  p50Mm: number;
+  p90Mm: number;
+  /** 与 computeMorphometry 同口径均值（mm） */
+  meanMm: number;
+  n: number;
+}
+
+export interface MorphoWithHists extends MorphoResult {
+  poreDist: DistHistogram;
+  wallDist: DistHistogram;
+}
+
+function buildHistogram(values: number[], binCount: number): DistHistogram {
+  const n = values.length;
+  if (n === 0) {
+    return {
+      bins: [], counts: [], fractions: [],
+      p10Mm: 0, p50Mm: 0, p90Mm: 0, meanMm: 0, n: 0,
+    };
+  }
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mean = sorted.reduce((s, v) => s + v, 0) / n;
+  const q = (p: number): number => {
+    const idx = Math.min(n - 1, Math.max(0, Math.floor(p * (n - 1))));
+    return sorted[idx];
+  };
+  const lo = sorted[0];
+  const hi = sorted[n - 1];
+  const nb = Math.max(2, binCount | 0);
+  const width = hi > lo ? (hi - lo) / nb : 1;
+  const bins: number[] = [];
+  const counts = new Array<number>(nb).fill(0);
+  for (let b = 0; b < nb; b++) bins.push(lo + b * width);
+  for (const v of values) {
+    let b = Math.floor((v - lo) / width);
+    if (b < 0) b = 0;
+    if (b >= nb) b = nb - 1;
+    counts[b]++;
+  }
+  const fractions = counts.map((c) => c / n);
+  return {
+    bins,
+    counts,
+    fractions,
+    p10Mm: q(0.10),
+    p50Mm: q(0.50),
+    p90Mm: q(0.90),
+    meanMm: mean,
+    n,
+  };
+}
+
+/**
+ * 形态学 + 孔径/壁厚分布直方图（单次 EDT 扫描）。
+ * 保持 computeMorphometry() 签名与返回值 100% 兼容：MorphoResult 字段同源同口径。
+ * · poreDist = 2·dSolid·voxelMm（孔隙域）——孔径
+ * · wallDist = 2·dVoid·voxelMm（固相域）——壁厚
+ */
+export function computeMorphometryWithHistograms(
+  params: MorphoParams,
+  binCount = 16,
+): MorphoWithHists {
+  const { R, voxelMm } = params;
+  const size = R ** 3;
+  const binary = params.binary ?? binarizeOtsu(params.gray!);
+  let solid = 0;
+  for (let i = 0; i < size; i++) if (binary[i]) solid++;
+  const bvTv = solid / size;
+
+  const dSolid = exactEDT(binary, R);
+  const inv = new Uint8Array(size);
+  for (let i = 0; i < size; i++) inv[i] = binary[i] ? 0 : 1;
+  const dVoid = exactEDT(inv, R);
+
+  let sSum = 0, sN = 0, vSum = 0, vN = 0;
+  const wallVals: number[] = [];
+  const poreVals: number[] = [];
+  wallVals.length = 0;
+  poreVals.length = 0;
+  for (let i = 0; i < size; i++) {
+    if (binary[i]) {
+      const w = 2 * dVoid[i] * voxelMm;
+      sSum += dVoid[i];
+      sN++;
+      wallVals.push(w);
+    } else {
+      const p = 2 * dSolid[i] * voxelMm;
+      vSum += dSolid[i];
+      vN++;
+      poreVals.push(p);
+    }
+  }
+  const tbThMm = sN ? (2 * sSum) / sN * voxelMm : 0;
+  const tbSpMm = vN ? (2 * vSum) / vN * voxelMm : 0;
+  const tbN = tbThMm > 0 ? bvTv / tbThMm : 0;
+
+  return {
+    bvTv,
+    tbThMm,
+    tbSpMm,
+    tbNPerMm: tbN,
+    smi: 0,
+    solidFraction: bvTv,
+    poreDist: buildHistogram(poreVals, binCount),
+    wallDist: buildHistogram(wallVals, binCount),
+  };
+}

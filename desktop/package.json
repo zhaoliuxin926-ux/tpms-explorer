@@ -47,6 +47,20 @@
       {
         "from": "generated/tpms-core.bundle.mjs",
         "to": "tpms/agent/tpms-core.bundle.mjs"
+      },
+      {
+        "from": "../sim",
+        "to": "sim",
+        "filter": [
+          "p0_generate.py",
+          "p1_mesh.py",
+          "p1_geom_check.py",
+          "p2_static_setup.py",
+          "p2_extract_csv.py",
+          "p3_fluid_domain.py",
+          "p4_comsol_setup.py",
+          "p3_openfoam_solve.py"
+        ]
       }
     ],
     "win": {

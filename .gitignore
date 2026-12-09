@@ -124,3 +124,4 @@ desktop/.cache/
 # P1 独立打包产物（不入库）
 desktop/generated/
 desktop/release/*.zip
+tpms/.verify/p2_shots.mjs
