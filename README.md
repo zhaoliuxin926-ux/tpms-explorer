@@ -39,6 +39,10 @@
 
 🚀 **在线即用（零安装）**：[落地页](https://zhaoliuxin926-ux.github.io/tpms-explorer/) ｜ [工程版工作站](https://zhaoliuxin926-ux.github.io/tpms-explorer/platform/) ｜ [Agent 驾驶舱 / CAE 工作台](https://zhaoliuxin926-ux.github.io/tpms-explorer/platform/harness.html) ｜ [教学版](https://zhaoliuxin926-ux.github.io/tpms-explorer/app.html)
 
+🖥️ **一源双端 Electron 桌面应用**（v1.4+）：预编译核心 `tpms-core.bundle.mjs` **零依赖离线运行**（冷启动约 150 ms）；Windows **NSIS 安装包 + 绿色便携 `.zip`** 双分发；自定义图标 · 窗口尺寸/位置记忆 · 拖拽/双击 `.tpmsproj` 打开 · **本机高清 CLI 引擎突破浏览器 128 帽**（拦截卡一键产水密 STL）；安全沙箱 `contextIsolation` + `sandbox` 白名单 IPC。启动：`cd desktop && npm install && npm run desktop:dev`（详见 [QUICKSTART](docs/QUICKSTART.md) 与总控手册 [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md)）。
+
+🦴 **三级核心工作台 + 3 分钟场景向导**（骨科支架 / ISO 13314 试样 / 流体换热芯）与 **T4 实测标定对照带**（ABAQUS EXPL 三点 + COMSOL/OpenFOAM 流体双解锚）反哺读数；**仿生骨支架科研闭环**：形态学孔径/壁厚直方图（P50 + 300–800 μm 参考带）· 梯度/异族 CLI 保真透传与 fail-closed · 一键 FEA/CFD 算例包 · Gmsh 质检 · 多曲线 ISO 13314 对比出图。
+
 📺 **深度解读与视频**：[B 站 104s 操作演示（CC 字幕）](https://www.bilibili.com/video/BV1hVeS6jEBM/) ｜ 技术博客：[《44 道门禁：LLM 时代的验证方法论》](docs/blog/2026-09-16-44-gates.md)（已发布：[掘金](https://juejin.cn/post/7691244760439439414) ｜ [知乎](https://zhuanlan.zhihu.com/p/2089373962224538897)）｜ [《LLM Agent 的安全架构实录》](docs/blog/2026-09-17-agent-architecture.md)（已发布：[掘金](https://juejin.cn/post/7692881705648685097) ｜ [知乎](https://zhuanlan.zhihu.com/p/2090752932518151852)）｜ [《你的 WGSL 从未被执行过》](docs/blog/2026-09-30-wgsl-never-executed.md)（已发布：[掘金](https://juejin.cn/post/7692977150127259711) ｜ [知乎](https://zhuanlan.zhihu.com/p/2090753535692612246)）｜ [《水密≠正确：桁架胶囊 SDF 从嵌合体到 32 件试样全链》](docs/blog/2026-10-05-strut-sdf-to-specimen.md) ｜ [《从 586 倍失真到 0.02% 闭合：四级保真度 CAE 对标实录》](docs/blog/2026-11-16-multifidelity-calibration.md)
 
 

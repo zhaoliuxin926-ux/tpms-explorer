@@ -1,6 +1,6 @@
 /**
- * file-drop.ts — 拖拽 .tpmsproj 打开工程（v1.5-R2）
- * 仅拦截 .tpmsproj（不抢试验 CSV / 外部 STL 容器拖放）。
+ * file-drop.ts — 拖拽 .tpmsproj 打开工程（v1.5-R3）
+ * 仅拦截 .tpmsproj；不抢试验 CSV / 外部 STL 拖放（无 tpmsproj 时不 preventDefault）。
  */
 import { flashToast } from './toast';
 
@@ -22,26 +22,43 @@ export function bindFileDrop(applyDesignFile: (text: string) => void): void {
     document.body.appendChild(overlay);
     return overlay;
   };
+  const hide = (): void => {
+    depth = 0;
+    if (overlay) overlay.style.display = 'none';
+  };
+  const isFileDrag = (e: DragEvent): boolean => {
+    const t = e.dataTransfer?.types;
+    return !!t && Array.from(t).includes('Files');
+  };
 
-  window.addEventListener('dragover', (e) => {
-    if (!e.dataTransfer) return;
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || !isFileDrag(e)) return;
     e.preventDefault();
     depth++;
     e.dataTransfer.dropEffect = 'copy';
     ensureOverlay().style.display = 'flex';
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer || !isFileDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
   });
   window.addEventListener('dragleave', () => {
     depth = Math.max(0, depth - 1);
     if (depth === 0 && overlay) overlay.style.display = 'none';
   });
   window.addEventListener('drop', (e) => {
-    e.preventDefault();
-    depth = 0;
-    if (overlay) overlay.style.display = 'none';
     const files = e.dataTransfer?.files;
-    if (!files || !files.length) return;
-    const f = Array.from(files).find((x) => x.name.toLowerCase().endsWith('.tpmsproj'));
-    if (!f) return; // 其它拖放（CSV/STL）交还原有处理
+    const f = files && files.length
+      ? Array.from(files).find((x) => x.name.toLowerCase().endsWith('.tpmsproj'))
+      : undefined;
+    if (!f) {
+      // 非 .tpmsproj：不 preventDefault，交还原有 CSV/STL 拖放
+      hide();
+      return;
+    }
+    e.preventDefault();
+    hide();
     const rd = new FileReader();
     rd.onload = () => {
       try {

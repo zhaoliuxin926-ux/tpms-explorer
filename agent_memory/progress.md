@@ -1,8 +1,8 @@
 # progress — 当前任务进度
 
-> ## 🔖 新会话开工指引（2026-12-09 v1.4 P0→P3 收官版）
+> ## 🔖 新会话开工指引（2026-12-09 v1.5 R1→R3 收官版）
 >
-> - **仓库态**：M0→M4 + **v1.4 P0→P3** 全程完成；v1.4 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **18/18**、桌面冒烟 **14/14**。**总控手册**：`docs/OWNER_PLAYBOOK.md`（五层架构 + 骨支架物理/标定锚 + 五个排雷故事 + 日常 SOP + 工位机 PBC 合流挂账）。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`（M0→M4）。
+> - **仓库态**：M0→M4 + v1.4 P0→P3 + **v1.5 R1→R3** 全程完成；v1.5 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **32/32**、桌面冒烟 **16/16**。**总控手册**：`docs/OWNER_PLAYBOOK.md`。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`。
 >
 > ### 各线终态（五线全绿或自持）
 >
@@ -67,6 +67,10 @@
 >   - **P2 仿生骨支架闭环**：`computeMorphometryWithHistograms`（poreDist/wallDist 直方图 + P50）；制造检查内形态学出图；桌面「骨支架仿真工作台」算例包/Gmsh 质检/多曲线对比；`scaffold_p2_check` **18/18**（含 XSS 转义断言）。
 >   - **P2 返工 5 修**：`escapeXml` 真实体、PNG 画布并排、侧栏 SVG 等比、算例脚本 `ROOT`/`TPMS_SIM_DIR`/真剥 key、`runGeomCheck` 路径白名单。
 >   - **P3 总控手册**：`docs/OWNER_PLAYBOOK.md` 五章（架构 Mermaid / 物理与 T4 标定锚 / 五个排雷故事 / SOP / 工位机 11 处 PBC 合流挂账）。
+> - **12-09 v1.5 R1→R3 收官**（实测数字）：
+>   - **R1 几何保真**：`cli-flags.ts` 单源 `serializeCliAdvancedFlags`（isoGrad/hybrid 与 `tpms.mjs` 同口径）+ fail-closed（custom/端板/互斥/非 solid_network/探索场）；桌面两 IPC 白名单正则透传；E2E 梯度水密 STL 13.6 MB（gyroid p0.70 k3 R96）；`scaffold_p2` **32/32**。
+>   - **R2 商业质感**：零依赖图标 ICO/PNG；窗口记忆+可见区钳制；拖拽/双击 `.tpmsproj`；NSIS **82.6 MB** + 便携 zip **115.9 MB**；冒烟 **16/16**（含 CLI 打开恢复状态）。
+>   - **R3 门面焕新**：`file-drop` dragenter 修复；README/README_EN/落地页/求职叙事/v1.5 收官记录；50 门终局全量回归。
 >
 > ## 详细历史
 >
