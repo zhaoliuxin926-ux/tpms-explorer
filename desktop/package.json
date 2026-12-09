@@ -8,7 +8,8 @@
   "scripts": {
     "desktop:dev": "electron .",
     "desktop:build:dir": "electron-builder --dir",
-    "start": "electron ."
+    "start": "electron .",
+    "desktop:smoke": "node smoke.mjs"
   },
   "devDependencies": {
     "electron": "^33.2.0",

@@ -110,9 +110,7 @@ working/
 
 # M1 验收截图与临时脚本（不入库，待 Antigravity 验收）
 tpms/.verify/shots/
-tpms/.verify/m1_rework_verify.mjs
 
-tpms/.verify/m2_shots.mjs
 
 # M3 桌面壳构建产物与二进制（绝不入库）
 desktop/node_modules/
@@ -122,5 +120,3 @@ desktop/out/
 desktop/*.exe
 desktop/*.dll
 desktop/.cache/
-tpms/.verify/m3_desktop_smoke.mjs
-tpms/.verify/m3_debug_k5.mjs
