@@ -1,122 +1,209 @@
 # 本地开发辅助文件（不上线）
+
 # 2026-10-26 多设备定案：根 agent_memory/（交接文档）与 plans/ 随仓库跟踪——
+
 # 任何设备 clone 即得完整开工指引；敏感串扫描已过（无凭证/无 key 模式）。
+
 # 2026-11-01 全仓整理：tpms/agent_memory/ 残留目录已收编删除（bugs §一→根 bugs.md，
+
 # 求职材料→根 agent_memory/），生成器 gen-boundary-table.mjs 已改读 agent_memory/bugs.md。
+
 tpms/.zcode/
+
 tpms/.diag/
+
 .workbuddy/
+
 .mimocode/
+
 .zcode/
 
 # 控制台输出误存
+
 /sc_c.txt
+
 /sc_*.txt
 
 # 依赖（所有项目的 node_modules）
+
 **/node_modules/
 
 # 构建产物
+
 tpms/tpms-platform/dist/
 
 # 自动化验证过程产物（脚本本身入库，产物不入库）
+
 tpms/.verify/shots/
+
 docs/shots/verify/
+
 # 一次性临时验证脚本（本轮终审目视验证用，非正式回归套件）
+
 tpms/.verify/verify_visual.mjs
+
 tpms/.verify/verify_visual2.mjs
+
 tpms/.verify/verify_platform_frd.mjs
+
 tpms/.verify/verify_platform_all.mjs
+
 tpms/.verify/diag_rotate.mjs
+
 tpms/.verify/diag_drag_stack.mjs
+
 tpms/.verify/check_deploy_subpath.mjs
+
 tpms/.verify/diag_typemore.mjs
 
 # 其他
+
 *.zip
+
 # 红队一次性对抗脚本与截图（非正式回归套件）
+
 tpms/.verify/redteam/rt_*.mjs
+
 tpms/.verify/redteam/shots/
+
 tpms/.verify/redteam/dark_single.mjs
+
 tpms/.verify/redteam/subpath_spot.mjs
+
 tpms/.verify/redteam/verify_opt3.mjs
+
 tpms/.verify/redteam/diag_sweep.mjs
+
 tpms/.verify/redteam/audit_dark.mjs
 
 # 一次性诊断/探针脚本（2026-08-27 网格 v2 调试过程产物；正式回归=mesh_audit.mjs/parity_math.mjs/run_all）
+
 tpms/.verify/field_probe.mjs
+
 tpms/.verify/stage_probe.mjs
+
 tpms/.verify/stagetime_probe.mjs
+
 tpms/.verify/nm_diag.mjs
+
 tpms/.verify/split_probe.mjs
+
 tpms/.verify/split_probe2.mjs
+
 tpms/.verify/minimal_check.mjs
+
 tpms/.verify/mesh_audit_tmp.mjs
+
 tpms/.verify/mesh_dump_*.mjs
+
 tpms/.verify/mesh_diag_*.mjs
+
 tpms/.verify/proj_isolation*.mjs
+
 tpms/.verify/smooth_impact*.mjs
+
 tpms/.verify/preview_perf.mjs
+
 tpms/.verify/probe_bisect_bias.mjs
+
 tpms/.verify/web/shots/
+
 tpms/.verify/burr_baseline.json
+
 tpms/.verify/burr_after.json
 
 # LaTeX 编译中间产物（main.pdf 保留作投稿预览）
+
 docs/paper/latex/*.aux
+
 docs/paper/latex/*.bbl
+
 docs/paper/latex/*.blg
+
 docs/paper/latex/*.log
+
 docs/paper/latex/*.out
+
 docs/paper/latex/*.spl
+
 /texput.log
 
 # verify 探针产物
+
 tpms/agent/tpms-diamond-verified.stl
+
 tpms/agent/*-verified.stl
+
 # agent 探针/求解产物 STL
+
 tpms/agent/*.stl
+
 # 【2026-09-10 补防】门禁/探针散落 STL（98MB 误提交事故：.verify/ 与 tpms/ 根不在旧模式内）
+
 tpms/.verify/*.stl
+
 tpms/*.stl
+
 /*.stl
 
 # Agent iso* 确定性缓存（本机派生数据，可随时重算）
+
 tpms/agent/.iso-cache.json
+
 tpms/agent/.iso-cache.json.tmp
+
 audit_ubuntu/
+
 # 物理试样 STL（上机打印用）——仅本机保留，不入库
+
 # 根/agent/.verify 下 *-verified/*.solved.stl 为 CLI 默认落盘名，可 tpms.mjs mesh 重生成
+
 specimens/*
 
 # 红队控制台输出误存（rt = red team）
+
 .rt_*.txt
 
 tpms/.verify/_schema_tmp_*
+
 tpms/.verify/tpms_selftest_scn_*
 
 # CI 门禁日志（本地复跑/下载的产物，不入库）
+
 ci_gates_*.log
 
 # 2026-09-29 膨胀止血：playwright 录屏临时产物（page@hash 命名）与 .verify 一次性 INP 测试产物不入库
+
 docs/screenshots/page@*.webm
+
 tpms/.verify/*.inp
 
 # specimens/ 仅 README 索引入库（STL 大文件仍被上面规则挡住）
+
 !specimens/README.md
+
 tpms/tpms-platform/shots/
+
 tpms/tpms-platform/tpms-*-verified.stl
+
 working/
 
 # M1 验收截图与临时脚本（不入库，待 Antigravity 验收）
-tpms/.verify/shots/
-
 
 # M3 桌面壳构建产物与二进制（绝不入库）
+
 desktop/node_modules/
+
 desktop/dist/
+
 desktop/release/
+
 desktop/out/
+
 desktop/*.exe
+
 desktop/*.dll
+
 desktop/.cache/
+desktop/generated/
+desktop/release/*.zip

@@ -3,9 +3,10 @@
  * desktop/smoke.mjs — 桌面端自动化冒烟（正式入库，M3 14 项核心断言）
  *
  * 用法：
- *   node smoke.mjs              # 源码态：desktop/ + node_modules/electron
- *   node smoke.mjs --unpacked   # 免安装包：desktop/release/win-unpacked/TPMS Explorer.exe
- *   npm run desktop:smoke [-- --unpacked]
+ *   node smoke.mjs                          # 源码态：desktop/ + node_modules/electron
+ *   node smoke.mjs --unpacked               # 免安装包：desktop/release/win-unpacked/TPMS Explorer.exe
+ *   node smoke.mjs --exe <绝对路径.exe>      # 任意独立可执行（隔离目录验收）
+ *   npm run desktop:smoke [-- --unpacked|--exe ...]
  *
  * 依赖 playwright（从 tpms/.verify/node_modules 解析，不进 desktop 运行时依赖）。
  * 临时导出/截图写入 os.tmpdir()，跑完自动清理；工作树零污染。
@@ -39,8 +40,25 @@ function loadPlaywright() {
 }
 const { _electron: electron } = loadPlaywright();
 
-const useUnpacked = process.argv.includes('--unpacked');
+function parseArgs(argv) {
+  const out = { useUnpacked: false, exe: null };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--unpacked') out.useUnpacked = true;
+    else if (argv[i] === '--exe' && argv[i + 1]) { out.exe = argv[i + 1]; i++; }
+  }
+  return out;
+}
+const opts = parseArgs(process.argv.slice(2));
+const useUnpacked = opts.useUnpacked;
+
 function resolveElectron() {
+  if (opts.exe) {
+    const exe = path.resolve(opts.exe);
+    if (!exe.toLowerCase().endsWith('.exe') || !fs.existsSync(exe)) {
+      throw new Error(`--exe 路径无效或不存在：${exe}`);
+    }
+    return { executablePath: exe, args: [], cwd: path.dirname(exe) };
+  }
   if (useUnpacked) {
     const exe = path.join(__dirname, 'release', 'win-unpacked', 'TPMS Explorer.exe');
     if (!fs.existsSync(exe)) throw new Error(`--unpacked 需要先构建：${exe} 不存在`);
@@ -56,13 +74,13 @@ const ok = (n, info = '') => { results.push({ pass: true, n, info }); console.lo
 const bad = (n, info = '') => { results.push({ pass: false, n, info }); console.log('FAIL', n, info); };
 
 const launchOpts = resolveElectron();
-console.log(`electron mode=${useUnpacked ? 'unpacked' : 'source'} exe=${launchOpts.executablePath}`);
+console.log(`electron mode=${opts.exe ? 'exe' : useUnpacked ? 'unpacked' : 'source'} exe=${launchOpts.executablePath}`);
 
 const app = await electron.launch({
   executablePath: launchOpts.executablePath,
   args: launchOpts.args,
   cwd: launchOpts.cwd,
-  env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
+  env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1', TPMS_SKIP_CLOSE_CONFIRM: '1' },
 });
 console.log('electron launched');
 const page = await app.firstWindow();

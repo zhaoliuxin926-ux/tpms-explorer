@@ -9,8 +9,11 @@
 //   node tpms.mjs list
 //   node tpms.mjs estimate --type gyroid --porosity 0.65 [--material tc4] [--json]
 import { loadCore } from './core-loader.mjs';
-import { writeFileSync, existsSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { writeFileSync, existsSync, readFileSync, renameSync, statSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 // ── A2 孔隙率精确求解器（解析积分口径 + 一轮割线校正）──
 // 方法对标 RegionTPMS（SoftwareX 2021）：在解析曲面上数值积分求 iso*，使
@@ -82,13 +85,44 @@ function parseHybrid(str, usage) {
 const ISO_CACHE = new URL('./.iso-cache.json', import.meta.url);
 const ISO_CACHE_TMP = new URL('./.iso-cache.json.tmp', import.meta.url);
 const MC_BISECT_N = 60000; // 终审实测 30k 固定种子噪声最差 0.235pp 超宣称口径，60k 减半仍省一半采样
+
+/** 解析预编译核心（独立打包态）；与 core-loader.resolvePrebundledCore 同语义 */
+function resolvePrebundledCoreFile() {
+  const envPath = process.env.TPMS_PREBUNDLED_CORE;
+  if (envPath && existsSync(envPath)) return envPath;
+  const sibling = new URL('./tpms-core.bundle.mjs', import.meta.url);
+  const src = new URL('../tpms-platform/src', import.meta.url);
+  if (existsSync(fileURLToPath(sibling)) && !existsSync(fileURLToPath(src))) {
+    return fileURLToPath(sibling);
+  }
+  return null;
+}
+
+/** 指纹源：优先源码；独立态改对预编译 bundle 取 sha1（避免 nosrc:nosolver 静态键撞缓存） */
+function fingerprintOf(srcUrl, prebundledFile, fallbackTag) {
+  try {
+    const src = readFileSync(srcUrl);
+    return createHash('sha1').update(src).digest('hex').slice(0, 8);
+  } catch {
+    if (prebundledFile) {
+      try {
+        const bundle = readFileSync(prebundledFile);
+        return 'b' + createHash('sha1').update(bundle).digest('hex').slice(0, 8);
+      } catch { /* fall through */ }
+    }
+    return fallbackTag;
+  }
+}
+
 let _formulaFp = null;
 function formulaFingerprint() {
   if (_formulaFp) return _formulaFp;
-  try {
-    const src = readFileSync(new URL('../tpms-platform/src/core/tpms-functions.ts', import.meta.url));
-    _formulaFp = createHash('sha1').update(src).digest('hex').slice(0, 8);
-  } catch { _formulaFp = 'nosrc'; }
+  const pre = resolvePrebundledCoreFile();
+  _formulaFp = fingerprintOf(
+    new URL('../tpms-platform/src/core/tpms-functions.ts', import.meta.url),
+    pre,
+    'nosrc',
+  );
   return _formulaFp;
 }
 // 【2026-10-03 结构化防毒】求解器源码哈希掺 key：porosity-solver.ts（solveIsoAnalytic/
@@ -97,12 +131,35 @@ function formulaFingerprint() {
 let _solverFp = null;
 function solverFingerprint() {
   if (_solverFp) return _solverFp;
-  try {
-    const src = readFileSync(new URL('../tpms-platform/src/core/porosity-solver.ts', import.meta.url));
-    _solverFp = createHash('sha1').update(src).digest('hex').slice(0, 8);
-  } catch { _solverFp = 'nosolver'; }
+  const pre = resolvePrebundledCoreFile();
+  _solverFp = fingerprintOf(
+    new URL('../tpms-platform/src/core/porosity-solver.ts', import.meta.url),
+    pre,
+    'nosolver',
+  );
   return _solverFp;
 }
+
+/** 缓存落盘路径：目录只读时安全降级 os.tmpdir() */
+function isoCachePaths() {
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const probe = join(dir, '.iso-cache.probe');
+    writeFileSync(probe, '1');
+    rmSync(probe, { force: true });
+    return {
+      cache: ISO_CACHE,
+      tmp: ISO_CACHE_TMP,
+    };
+  } catch {
+    const t = tmpdir();
+    return {
+      cache: pathToFileURL(join(t, 'tpms-iso-cache.json')),
+      tmp: pathToFileURL(join(t, 'tpms-iso-cache.json.tmp')),
+    };
+  }
+}
+const ISO_PATHS = isoCachePaths();
 function solveIsoAnalytic(core, type, target, W, isoGrad = null) {
   const gradKey = isoGrad ? 'G' + JSON.stringify(isoGrad.stops) : '';
   // 键构成：类型|目标|权重|公式指纹:求解器指纹（两个指纹均盖源码——公式/求解器/样本数
@@ -110,7 +167,7 @@ function solveIsoAnalytic(core, type, target, W, isoGrad = null) {
   // 随 solverFingerprint 失活，独立常量反而可能脱钩撒谎。P4 自审收尾）
   const key = `${type}|${target.toFixed(6)}|${W.join(',')}|${formulaFingerprint()}:${solverFingerprint()}${gradKey}`;
   let cache = {};
-  try { cache = JSON.parse(readFileSync(ISO_CACHE, 'utf8')); } catch { /* 首次无缓存 */ }
+  try { cache = JSON.parse(readFileSync(ISO_PATHS.cache, 'utf8')); } catch { /* 首次无缓存 */ }
   if (cache[key]) return cache[key];
   // 【复审 L1 归一】数学单一来源=core.solveIsoAnalytic（porosity-solver.ts）——此前 CLI
   // 内嵌手工拷贝，"只改 core 修 bug"时 CLI 漂移（指纹盖 core 源却盖不住拷贝，键声称新
@@ -118,7 +175,7 @@ function solveIsoAnalytic(core, type, target, W, isoGrad = null) {
   const result = core.solveIsoAnalytic(core.getTpmsFunction(type), target, W, isoGrad ?? undefined, `cli:${type}`);
   cache[key] = result;
   // 原子写（终审：直写被并发/中断截断会丢整个缓存）：temp + rename
-  try { writeFileSync(ISO_CACHE_TMP, JSON.stringify(cache, null, 1)); renameSync(ISO_CACHE_TMP, ISO_CACHE); } catch { /* 只读环境忽略 */ }
+  try { writeFileSync(ISO_PATHS.tmp, JSON.stringify(cache, null, 1)); renameSync(ISO_PATHS.tmp, ISO_PATHS.cache); } catch { /* 只读环境忽略 */ }
   return result;
 }
 

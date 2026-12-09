@@ -105,11 +105,19 @@ function sanitizedEnv() {
 
 // ── UI 根与进程内静态 HTTP（P0：file:// 会触发 3D 遮罩）──
 function resolveAppUiRoot() {
-  const candidates = [
-    path.join(REPO_ROOT, 'docs', 'platform'),
-    path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist'),
-    path.join(process.resourcesPath || '', 'app-ui'),
-  ];
+  // 打包版优先 resourcesPath（始终加载自己的 resources/app-ui）；开发态回落仓库
+  const packagedFirst = app.isPackaged;
+  const candidates = packagedFirst
+    ? [
+      path.join(process.resourcesPath || '', 'app-ui'),
+      path.join(REPO_ROOT, 'docs', 'platform'),
+      path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist'),
+    ]
+    : [
+      path.join(REPO_ROOT, 'docs', 'platform'),
+      path.join(REPO_ROOT, 'tpms', 'tpms-platform', 'dist'),
+      path.join(process.resourcesPath || '', 'app-ui'),
+    ];
   for (const c of candidates) {
     if (c && fs.existsSync(path.join(c, 'index.html'))) return path.resolve(c);
   }
@@ -187,10 +195,10 @@ function closeStaticServer() {
 }
 
 function repoTpmCli() {
-  const candidates = [
-    path.join(REPO_ROOT, 'tpms', 'agent', 'tpms.mjs'),
-    path.join(process.resourcesPath || '', 'tpms', 'agent', 'tpms.mjs'),
-  ];
+  const packagedFirst = app.isPackaged;
+  const a = path.join(REPO_ROOT, 'tpms', 'agent', 'tpms.mjs');
+  const b = path.join(process.resourcesPath || '', 'tpms', 'agent', 'tpms.mjs');
+  const candidates = packagedFirst ? [b, a] : [a, b];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
@@ -198,14 +206,23 @@ function repoTpmCli() {
 }
 
 function repoCaeDaemon() {
-  const candidates = [
-    path.join(REPO_ROOT, 'tpms', 'agent', 'cae-daemon.mjs'),
-    path.join(process.resourcesPath || '', 'tpms', 'agent', 'cae-daemon.mjs'),
-  ];
+  const packagedFirst = app.isPackaged;
+  const a = path.join(REPO_ROOT, 'tpms', 'agent', 'cae-daemon.mjs');
+  const b = path.join(process.resourcesPath || '', 'tpms', 'agent', 'cae-daemon.mjs');
+  const candidates = packagedFirst ? [b, a] : [a, b];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
   throw new Error('未找到 tpms/agent/cae-daemon.mjs');
+}
+
+/** 若 CLI 同目录存在预编译核心，注入 TPMS_PREBUNDLED_CORE（独立包零编译税） */
+function prebundledCoreEnvFor(cliPath) {
+  const bundle = path.join(path.dirname(cliPath), 'tpms-core.bundle.mjs');
+  if (fs.existsSync(bundle)) {
+    return { TPMS_PREBUNDLED_CORE: bundle };
+  }
+  return {};
 }
 
 // ── 标题栏 ─────────────────────────────────────────────
@@ -571,7 +588,11 @@ function registerIpc() {
         const child = spawn(process.execPath, args, {
           shell: false,
           cwd: path.dirname(cli),
-          env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' },
+          env: {
+            ...sanitizedEnv(),
+            ...prebundledCoreEnvFor(cli),
+            ELECTRON_RUN_AS_NODE: '1',
+          },
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -819,6 +840,37 @@ function createWindow() {
   void mainWindow.loadURL(`${appOrigin}/index.html`);
   projectDirty = false;
   refreshTitle();
+
+  // 未保存关闭确认（TPMS_SKIP_CLOSE_CONFIRM=1 跳过以防阻塞自动化）
+  mainWindow.on('close', (e) => {
+    if (process.env.TPMS_SKIP_CLOSE_CONFIRM === '1') return;
+    if (!projectDirty) return;
+    e.preventDefault();
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      buttons: ['保存', '放弃改动', '取消'],
+      defaultId: 0,
+      cancelId: 2,
+      title: '未保存的工程',
+      message: '当前工程有未保存的改动。',
+      detail: '保存后退出、放弃改动直接退出，或取消返回编辑。',
+    });
+    if (choice === 2) return; // 取消
+    if (choice === 0) {
+      mainWindow.webContents.send('tpms:menu-save');
+      // 保存对话框为异步 IPC；稍后再关（用户可在保存完成前改主意）
+      setTimeout(() => {
+        if (!mainWindow.isDestroyed()) {
+          projectDirty = false;
+          mainWindow.destroy();
+        }
+      }, 400);
+      return;
+    }
+    // 放弃改动
+    projectDirty = false;
+    mainWindow.destroy();
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;

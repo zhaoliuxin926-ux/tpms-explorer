@@ -7,9 +7,11 @@
   "type": "module",
   "scripts": {
     "desktop:dev": "electron .",
-    "desktop:build:dir": "electron-builder --dir",
+    "desktop:build:dir": "npm run prebuild:core && electron-builder --dir",
     "start": "electron .",
-    "desktop:smoke": "node smoke.mjs"
+    "desktop:smoke": "node smoke.mjs",
+    "prebuild:core": "node scripts/bundle-core.mjs",
+    "desktop:pack:zip": "node scripts/pack-zip.mjs"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -41,6 +43,10 @@
           "**/*",
           "!**/*.map"
         ]
+      },
+      {
+        "from": "generated/tpms-core.bundle.mjs",
+        "to": "tpms/agent/tpms-core.bundle.mjs"
       }
     ],
     "win": {
