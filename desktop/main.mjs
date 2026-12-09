@@ -564,6 +564,10 @@ function registerIpc() {
       const specimen = params?.specimenSizeMm == null ? null : Number(params?.specimenSizeMm);
       const suggested = String(params?.suggestedName ?? `tpms-${type}-R${resolution}.stl`);
 
+      // R1：isoGrad / hybrid 严格白名单 + 互斥 + solid_network 限定
+      const adv = validateAdvancedCliFlags(params, mode);
+      if (!adv.ok) return { ok: false, summary: adv.error };
+
       let outDir;
       if (projectPath) {
         outDir = path.join(path.dirname(projectPath), 'exports');
@@ -592,6 +596,8 @@ function registerIpc() {
         '--out', outFile,
         '--json',
       ];
+      if (adv.isoGrad) args.push('--iso-grad', adv.isoGrad);
+      if (adv.hybrid) args.push('--hybrid', adv.hybrid);
       if (specimen != null && Number.isFinite(specimen)) {
         args.push('--specimen-size', String(specimen));
       }
@@ -646,6 +652,27 @@ function registerIpc() {
   // ── P2 骨支架算例包 / Gmsh 质检（白名单 + normalizeSafe + shell:false）──
   const SCAFFOLD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,60}$/i;
   const TYPE_RE = /^[a-z0-9_-]{1,40}$/i;
+  // R1：CLI 高级参数白名单（与 frontend serializeCliAdvancedFlags 同口径）
+  const ISO_GRAD_RE = /^-?\d+(?:\.\d+)?(?:,-?\d+(?:\.\d+)?){1,5}(?:@\d+(?:\.\d+)?)?$/;
+  const HYBRID_RE = /^[a-z0-9_-]{1,32}(?::(?:linear|sigmoid)(?::-?\d+(?:\.\d+)?(?::\d+(?:\.\d+)?(?::(?:x|y|z|radial))?)?)?)?$/i;
+
+  /** 校验并归一 isoGrad/hybrid；返回 { ok:false, error } 或 { ok:true, isoGrad?, hybrid? } */
+  function validateAdvancedCliFlags(params, mode) {
+    const isoGrad = params?.isoGrad == null || params?.isoGrad === '' ? null : String(params.isoGrad);
+    const hybrid = params?.hybrid == null || params?.hybrid === '' ? null : String(params.hybrid);
+    if (isoGrad && hybrid) {
+      return { ok: false, error: '不可同时指定 isoGrad 与 hybrid' };
+    }
+    if (isoGrad) {
+      if (!ISO_GRAD_RE.test(isoGrad)) return { ok: false, error: 'isoGrad 参数非法' };
+      if (mode !== 'solid_network') return { ok: false, error: 'isoGrad 仅支持 solid_network 模式' };
+    }
+    if (hybrid) {
+      if (!HYBRID_RE.test(hybrid)) return { ok: false, error: 'hybrid 参数非法' };
+      if (mode !== 'solid_network') return { ok: false, error: 'hybrid 仅支持 solid_network 模式' };
+    }
+    return { ok: true, isoGrad: isoGrad || undefined, hybrid: hybrid || undefined };
+  }
 
   ipcMain.handle('tpms:exportScaffoldCase', async (_e, params) => {
     try {
@@ -663,6 +690,10 @@ function registerIpc() {
         return { ok: false, error: 'porosity/periods 非法' };
       }
       const specimen = params?.specimenSizeMm == null ? null : Number(params?.specimenSizeMm);
+
+      // R1：isoGrad / hybrid 严格白名单 + 互斥 + solid_network 限定
+      const adv = validateAdvancedCliFlags(params, mode);
+      if (!adv.ok) return { ok: false, error: adv.error };
 
       // 落盘目录：工程 sim-cases/<name>/ 或 Documents/TPMS Exports/sim-cases/<name>/
       let baseDir;
@@ -693,6 +724,8 @@ function registerIpc() {
         '--out', stlPath,
         '--json',
       ];
+      if (adv.isoGrad) meshArgs.push('--iso-grad', adv.isoGrad);
+      if (adv.hybrid) meshArgs.push('--hybrid', adv.hybrid);
       if (specimen != null && Number.isFinite(specimen)) {
         meshArgs.push('--specimen-size', String(specimen));
       }
@@ -732,6 +765,8 @@ function registerIpc() {
         design: {
           type, porosity, periods, mode, container,
           specimenSizeMm: specimen,
+          isoGrad: adv.isoGrad ?? null,
+          hybrid: adv.hybrid ?? null,
         },
         mesh: {
           file: 'scaffold.stl',

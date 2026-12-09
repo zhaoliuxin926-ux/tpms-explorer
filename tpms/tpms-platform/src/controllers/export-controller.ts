@@ -24,6 +24,7 @@ import { computePhysicsMetrics, BASE_MODULUS } from '../physics/gibson-ashby';
 import { cacheKey, geoCacheSet } from '../geometry/geo-cache';
 import { buildSurface } from '../geometry/surface-nets';
 import { isDesktop, exportHighResViaCli } from '../platform/runtime-adapter';
+import { serializeCliAdvancedFlags } from '../core/cli-flags';
 
 /** 外部 STL 容器状态（main.ts 持有，只读访问） */
 export interface MeshContState {
@@ -610,6 +611,14 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
               };
               setStatus('本机高清引擎：CLI 后台构建水密 STL 中…（R96）');
               flashToast('本机高清引擎：CLI 后台构建水密 STL 中…（R96，可继续操作界面）');
+              // R1：梯度/混合透传；不支持组合 fail-closed（绝不静默均匀化）
+              const adv = serializeCliAdvancedFlags(s);
+              if (!adv.ok) {
+                const msg = '本机高清引擎已拦截：' + adv.reason;
+                setStatus(msg);
+                flashToast(msg);
+                return;
+              }
               const cliR = 96;
               const r = await exportHighResViaCli({
                 type: s.type,
@@ -620,6 +629,8 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
                 container: s.containerShape,
                 specimenSizeMm: s.specimenSizeMm ?? undefined,
                 suggestedName: `tpms-${s.type}-p${s.porosity}-k${s.cellSize}-R${cliR}.stl`,
+                isoGrad: adv.isoGrad,
+                hybrid: adv.hybrid,
               });
               if (r.ok) {
                 const msg = `本机高清引擎已导出：${r.file ?? ''}（${r.fileBytes ?? 0} 字节，水密=${r.watertight ? '是' : '否'}）`;

@@ -11,6 +11,7 @@ import { fitExperimentalCurve, type Iso13314Metrics } from '../physics/experimen
 import {
   isDesktop, exportFile, showItemInFolder,
 } from '../platform/runtime-adapter';
+import { serializeCliAdvancedFlags, scaffoldNameSuffix } from '../core/cli-flags';
 
 // ── 纯函数（可单测）────────────────────────────────────
 
@@ -311,7 +312,14 @@ async function generateScaffoldCase(s: AppState): Promise<void> {
     flashToast('算例包导出仅桌面版可用');
     return;
   }
-  const name = `scaffold-${s.type}-p${s.porosity}-k${s.cellSize}`;
+  // R1：梯度/混合透传；不支持组合 fail-closed（绝不静默均匀化）
+  const adv = serializeCliAdvancedFlags(s);
+  if (!adv.ok) {
+    logScaffold('✗ 算例包已拦截：' + adv.reason);
+    flashToast('算例包已拦截：' + adv.reason);
+    return;
+  }
+  const name = `scaffold-${s.type}-p${s.porosity}-k${s.cellSize}${scaffoldNameSuffix(s)}`;
   logScaffold(`生成算例包 ${name} …`);
   try {
     const r = await d.exportScaffoldCase({
@@ -322,6 +330,8 @@ async function generateScaffoldCase(s: AppState): Promise<void> {
       container: s.containerShape,
       specimenSizeMm: s.specimenSizeMm ?? undefined,
       scaffoldName: name,
+      isoGrad: adv.isoGrad,
+      hybrid: adv.hybrid,
     });
     if (r.ok) {
       logScaffold(`✓ 落盘 ${r.dir}（水密=${r.watertight ? '是' : '否'}）`);

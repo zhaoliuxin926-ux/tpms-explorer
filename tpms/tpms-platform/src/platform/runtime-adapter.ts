@@ -24,6 +24,10 @@ export interface HighResExportParams {
   container?: string;
   specimenSizeMm?: number;
   suggestedName?: string;
+  /** CLI --iso-grad（已通过 serializeCliAdvancedFlags 校验） */
+  isoGrad?: string;
+  /** CLI --hybrid（已通过 serializeCliAdvancedFlags 校验） */
+  hybrid?: string;
 }
 
 export interface HighResExportResult {

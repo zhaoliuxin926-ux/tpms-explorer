@@ -183,5 +183,59 @@ const ok = (n, cond, info = '') => {
   cleanup();
 }
 
+
+// ── 4. serializeCliAdvancedFlags（v1.5-R1）────────────────
+{
+  const { mod: cf, cleanup } = await loadTs('core/cli-flags.ts');
+  const base = {
+    type: 'gyroid',
+    endplateMm: 0,
+    structureMode: 'solid_network',
+    isoGrad: { enabled: false, hard: -0.12, soft: 0.12, band: 0.4 },
+    hybrid: { enabled: false, typeB: 'diamond', blendFunction: 'linear', blendCenter: 0, blendWidth: 0.6, axis: 'x' },
+    manifold: { kind: 'identity' },
+    stress: { preset: 'none' },
+    hierarchical: { enabled: false },
+    neural: { enabled: false },
+    customFormula: '',
+  };
+  // 1) 常规态
+  const r0 = cf.serializeCliAdvancedFlags(/** @type {any} */ (base));
+  ok('cli: 常规态 ok:true 且无 isoGrad/hybrid', r0.ok === true && r0.isoGrad === undefined && r0.hybrid === undefined);
+  // 2) isoGrad 合法序列化
+  const rI = cf.serializeCliAdvancedFlags(/** @type {any} */ ({ ...base, isoGrad: { enabled: true, hard: -0.12, soft: 0.12, band: 0.4 } }));
+  ok('cli: isoGrad 序列化匹配 ISO_GRAD_RE', rI.ok === true && typeof rI.isoGrad === 'string' && cf.ISO_GRAD_RE.test(rI.isoGrad), JSON.stringify(rI));
+  // 3) hybrid 合法序列化
+  const rH = cf.serializeCliAdvancedFlags(/** @type {any} */ ({ ...base, hybrid: { enabled: true, typeB: 'diamond', blendFunction: 'sigmoid', blendCenter: 0.2, blendWidth: 0.5, axis: 'z' } }));
+  ok('cli: hybrid 序列化匹配 HYBRID_RE', rH.ok === true && typeof rH.hybrid === 'string' && cf.HYBRID_RE.test(rH.hybrid), JSON.stringify(rH));
+  // 4) fail-closed 组合
+  const rE = cf.serializeCliAdvancedFlags(/** @type {any} */ ({ ...base, endplateMm: 2 }));
+  ok('cli: endplateMm>0 拒', rE.ok === false);
+  const rBoth = cf.serializeCliAdvancedFlags(/** @type {any} */ ({
+    ...base,
+    isoGrad: { enabled: true, hard: -0.1, soft: 0.1, band: 0.4 },
+    hybrid: { enabled: true, typeB: 'diamond', blendFunction: 'linear', blendCenter: 0, blendWidth: 0.6, axis: 'x' },
+  }));
+  ok('cli: isoGrad+hybrid 互斥拒', rBoth.ok === false);
+  const rShell = cf.serializeCliAdvancedFlags(/** @type {any} */ ({
+    ...base,
+    structureMode: 'shell',
+    isoGrad: { enabled: true, hard: -0.1, soft: 0.1, band: 0.4 },
+  }));
+  ok('cli: isoGrad+shell 拒', rShell.ok === false);
+  const rNeu = cf.serializeCliAdvancedFlags(/** @type {any} */ ({ ...base, neural: { enabled: true } }));
+  ok('cli: neural.enabled 拒', rNeu.ok === false);
+  const rCust = cf.serializeCliAdvancedFlags(/** @type {any} */ ({ ...base, type: 'custom' }));
+  ok('cli: type=custom 拒', rCust.ok === false);
+  // 5) 注入串
+  ok('cli: ISO_GRAD_RE 拒注入 ; calc.exe', !cf.ISO_GRAD_RE.test('-0.1,0,0.1; calc.exe'));
+  ok('cli: ISO_GRAD_RE 拒 --out', !cf.ISO_GRAD_RE.test('0.1 --out /etc'));
+  ok('cli: HYBRID_RE 拒 diamond:eval:0', !cf.HYBRID_RE.test('diamond:eval:0'));
+  ok('cli: HYBRID_RE 拒 shell 注入', !cf.HYBRID_RE.test('diamond:linear; rm -rf'));
+  ok('cli: scaffoldNameSuffix grad', cf.scaffoldNameSuffix(/** @type {any} */ ({ ...base, isoGrad: { enabled: true } })) === '-grad');
+  ok('cli: scaffoldNameSuffix hyb', cf.scaffoldNameSuffix(/** @type {any} */ ({ ...base, hybrid: { enabled: true, typeB: 'diamond' } })) === '-hyb-diamond');
+  cleanup();
+}
+
 console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
