@@ -84,6 +84,20 @@ cd desktop && npm run desktop:build:dir
 
 安全口径：`contextIsolation` + `sandbox`，白名单 IPC；子进程一律参数数组 `shell:false`。
 
+**便携绿色包与冒烟**：
+
+```bash
+cd desktop && npm run desktop:pack:zip   # → release/TPMS-Explorer-v*-win-x64.zip（不入库）
+cd desktop && npm run desktop:smoke      # 14 项桌面自动化冒烟；--unpacked 验收免安装包
+```
+
+**骨支架科研闭环**（形态学 + 仿真工作台）：
+
+- 侧栏「制造几何检查」完成后，同卡展示**孔径/壁厚分布直方图**（P50 + 300–800 μm 参考带），可导出 CSV / PNG 论文图；
+- 桌面端「骨支架仿真工作台」：一键 **FEA/CFD 算例包**（水密 STL + manifest + 预填 bat/sh）、**Gmsh 网格质检**、**多组压缩曲线对比**（$E^*$/$R_{p0.2}$/$\sigma_{pl}$/$W$ 汇总表 + PNG/Markdown 导出）。
+
+总控与课题速通（五层架构、T4 标定锚、排雷故事、日常 SOP）：**[OWNER_PLAYBOOK.md](OWNER_PLAYBOOK.md)**。
+
 ## 验收自检（约 1 分钟）
 
 ```bash
@@ -110,6 +124,7 @@ node tpms/agent/sync-publish.mjs --check
 
 ## 更多
 
+- **总控与骨支架速通**：`docs/OWNER_PLAYBOOK.md`
 - 完整能力与互斥约束：`docs/WORKFLOW_GUIDE.md`
 - 物理试样与 ISO 13314：`PHYSICAL_TESTING_PROTOCOL.md`
 - 贡献与 issue 剧本：`CONTRIBUTING.md`

@@ -1,8 +1,8 @@
 # progress — 当前任务进度
 
-> ## 🔖 新会话开工指引（2026-12-09 M4 精进与桌面应用化收官版）
+> ## 🔖 新会话开工指引（2026-12-09 v1.4 P0→P3 收官版）
 >
-> - **仓库态**：M0→M4 全程完成（`plans/2026-12-08_精进与桌面应用化执行计划书.md`，MiMo 执行 / Antigravity 逐关验收）；本地 commit 链 `9303ee6(M0)→4f8ddb8(M0测试止血)→ebde129(M1)→7368e38(M1返工)→227d8a8(M2)→f577d1f(M3)→468be7d(M3返工)→M4收官`；v1.3.0 正式发布（tag v9.5.0）；**11-29~30 收官四批**：残留销账批 7d7d722 → EXPL 塑性段三点实跑 d100e20 → 计划队列 ffcbe58 → B1 T 敏感性闭环 fc170ed → E5b 水位守卫 mock 通道豁免修复 e94226b（macOS CI 三犯根因），**50 门 CI 三平台与 Pages 全绿**（每次提交后均经权威复取 `gh run view --json conclusion`，不信守望退出码单源）。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`（M0→M4，MiMo 执行/Antigravity 验收）。
+> - **仓库态**：M0→M4 + **v1.4 P0→P3** 全程完成；v1.4 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **18/18**、桌面冒烟 **14/14**。**总控手册**：`docs/OWNER_PLAYBOOK.md`（五层架构 + 骨支架物理/标定锚 + 五个排雷故事 + 日常 SOP + 工位机 PBC 合流挂账）。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`（M0→M4）。
 >
 > ### 各线终态（五线全绿或自持）
 >
@@ -61,6 +61,12 @@
 >   - **M2 内核做精**：`calibrated-benchmarks.ts` 单源反哺前端（T4 EXPL 三点 E*/Rp0.2/平台 + 流体 T3/T4 双解 K=0.11515 mm²、β 带 500–583、WSS 29.4%）三处 `cal-band` 展示；`main.ts` **7187→4493 行**（export/agent-NL/sim/sidebar/wizard 控制器拆分 + `ExportDeps`/`AgentDeps` 注入）；`baseGeo` 单源修复（此前 main 与 app-context 双份）；`probe_fp_invariants` **88/88**。
 >   - **M3 桌面应用化**：`src/platform/runtime-adapter.ts` 一源双端 + `desktop/` Electron 壳（`contextIsolation`+`sandbox` 白名单 IPC）；`.tpmsproj` 原生保存/重开、导出归档 `exports/`、浏览器 128 帽拦截卡一键「本机高清引擎」CLI R96 产水密 STL（实测 diamond k5 **24,796,284 字节**）、工具链探测（本机 Python 3.14.6+Gmsh 4.15.2 绿，ABAQUS/OF/COMSOL 灰）、菜单 harness↔explorer 双切；Antigravity 返工后桌面冒烟 **14/14**。
 >   - **M4 终局**：QUICKSTART 补桌面章节；完整 **50 门 CI** + `probe_fp_invariants 88/88` + 桌面冒烟 14/14 + `guard 2/2` + `docs_consistency 349/349` 实跑见交工报告。
+> - **12-09 v1.4 P0→P3 收官**（实测数字）：
+>   - **P0 清仓止肿**：删 `.vite/`、3 个过时临时脚本、8 张零引用 showcase 图（~4.5 MB）；`desktop/smoke.mjs` 转正（`--exe`/`--unpacked`）；phononic 头注销账。
+>   - **P1 真·零依赖独立打包**：`core-loader.buildCoreEntryCode()` 单源 → `tpms-core.bundle.mjs`（263,340 B）；隔离目录 `%TEMP%\tpms-isolated-verify` 打包态 smoke **14/14**；便携 zip **115,847,754 B**。
+>   - **P2 仿生骨支架闭环**：`computeMorphometryWithHistograms`（poreDist/wallDist 直方图 + P50）；制造检查内形态学出图；桌面「骨支架仿真工作台」算例包/Gmsh 质检/多曲线对比；`scaffold_p2_check` **18/18**（含 XSS 转义断言）。
+>   - **P2 返工 5 修**：`escapeXml` 真实体、PNG 画布并排、侧栏 SVG 等比、算例脚本 `ROOT`/`TPMS_SIM_DIR`/真剥 key、`runGeomCheck` 路径白名单。
+>   - **P3 总控手册**：`docs/OWNER_PLAYBOOK.md` 五章（架构 Mermaid / 物理与 T4 标定锚 / 五个排雷故事 / SOP / 工位机 11 处 PBC 合流挂账）。
 >
 > ## 详细历史
 >
