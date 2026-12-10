@@ -15,6 +15,7 @@ import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { probeLocalToolchain as probeLocalToolchainImpl } from './toolchain-probe.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -235,7 +236,6 @@ function refreshTitle() {
 }
 
 // ── 工具链探测（W2：真机适配，逻辑在 toolchain-probe.mjs 单源）──
-import { probeLocalToolchain as probeLocalToolchainImpl } from './toolchain-probe.mjs';
 
 function probeLocalToolchain() {
   return probeLocalToolchainImpl();

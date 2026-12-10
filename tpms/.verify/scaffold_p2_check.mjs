@@ -250,17 +250,35 @@ const ok = (n, cond, info = '') => {
   ok('pbc: gyroid 格式化含幂律与 k 比', typeof g === 'string' && g.includes('0.9057') && g.includes('74.6%') && g.includes('fea-homog-pbc'));
   ok('pbc: schwarz 返回 null', cb.formatPbcBand('schwarz', 0.7, 3) === null);
   ok('pbc: formatCalibrationSummary 含 PBC 行', cb.formatCalibrationSummary('diamond', 0.65, 2).includes('PBC'));
+  const g70 = cb.formatPbcBand('gyroid', 0.70, 2);
+  ok('pbc: p70 含 rho=0.30', typeof g70 === 'string' && g70.includes('ρ=0.30'), g70 || '');
+  ok('pbc: p70 Einf 含 0.069', typeof g70 === 'string' && g70.includes('0.069'), g70 || '');
+  ok('pbc: p70 不含 rho=0.70 误当密度', typeof g70 === 'string' && !g70.includes('ρ=0.70'));
+  ok('pbc: p70 不含 0.423 误值', typeof g70 === 'string' && !g70.includes('0.423'));
   c1();
 }
 {
-  const { mod: tp, cleanup: c2 } = await import('node:module').then(() => ({ mod: null, cleanup: () => {} }));
-  void tp; void c2;
-  // toolchain-probe 是 .mjs，直接动态 import
-  const { parseComsolVersionFromDir, detectComsol } = await import('file:///D:/TPMS%20Workflow/tpms-explorer/desktop/toolchain-probe.mjs');
-  ok('probe: COMSOL62 → 6.2', parseComsolVersionFromDir('COMSOL62') === 'COMSOL 6.2');
-  ok('probe: COMSOL63 → 6.3', parseComsolVersionFromDir('COMSOL63') === 'COMSOL 6.3');
+  const { pathToFileURL, fileURLToPath } = await import('node:url');
+  const { resolve, dirname } = await import('node:path');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const probeHref = pathToFileURL(resolve(here, '../../desktop/toolchain-probe.mjs')).href;
+  const {
+    parseComsolVersionFromDir, detectComsol,
+    extractAbaqusVersion, parseOpenfoamStdout,
+  } = await import(probeHref);
+  ok('probe: COMSOL62 -> 6.2', parseComsolVersionFromDir('COMSOL62') === 'COMSOL 6.2');
+  ok('probe: COMSOL63 -> 6.3', parseComsolVersionFromDir('COMSOL63') === 'COMSOL 6.3');
   ok('probe: 非 COMSOL 目名返回 null', parseComsolVersionFromDir('NotComsol') === null);
-  ok('probe: detectComsol 不挂起且返回字符串或 null', typeof (await detectComsol()) === 'string' || (await detectComsol()) === null);
+  ok('probe: ABAQUS 多行提取 Abaqus 2025',
+    extractAbaqusVersion('Abaqus JOB abaqus\nAbaqus 2025\nSite ID:') === 'Abaqus 2025');
+  const abFallback = extractAbaqusVersion('some noise\nanother');
+  ok('probe: ABAQUS 无匹配回落单行截断', abFallback === 'some noise' && abFallback.length <= 120);
+  ok('probe: OpenFOAM stdout 提取路径',
+    parseOpenfoamStdout('\0wsl noise\n/opt/openfoam13/bin/simpleFoam\n') === '/opt/openfoam13/bin/simpleFoam');
+  ok('probe: OpenFOAM 空/噪音返回 null',
+    parseOpenfoamStdout('') === null && parseOpenfoamStdout('wsl: noise only') === null);
+  const cs = await detectComsol();
+  ok('probe: detectComsol 单次调用返回 string|null', typeof cs === 'string' || cs === null, String(cs));
 }
 
 console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);

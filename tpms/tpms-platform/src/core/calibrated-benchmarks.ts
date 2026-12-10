@@ -178,7 +178,7 @@ export interface PbcPowerLaw {
   n: number;
   rhoRange: [number, number];
   /** T1 律=k2 有限块口径相对无限介质的偏差区间（%） */
-  t1BiasPct: [number, number] | [number, number];
+  t1BiasPct: [number, number];
   zenerRange: [number, number];
   /** E111/E100 在 ρ 三点（低/中/高） */
   e111OverE100: [number, number, number];
@@ -220,17 +220,19 @@ export const PBC_FINITE_SIZE_K: readonly PbcFiniteKPoint[] = [
 
 /**
  * PBC 边界口径对照行（只读披露，不参与预测）。
+ * 入参 porosity01 为孔隙率 ε；幂律自变量是固相相对密度 ρ = 1 − ε。
  * 仅 gyroid / diamond 有实测锚；其他族返回 null（不强行外推）。
  */
 export function formatPbcBand(type: string, porosity01: number, periods: number): string | null {
   const key = type === 'gyroid' || type === 'diamond' ? type : null;
   if (!key) return null;
   const law = PBC_POWER_LAWS[key];
-  const Einf = law.C * Math.pow(Math.max(0.01, porosity01), law.n);
+  const rho = Math.max(0.01, Math.min(0.99, 1 - porosity01));
+  const Einf = law.C * Math.pow(rho, law.n);
   const t1 = law.t1BiasPct;
   const parts = [
     `PBC 边界口径对照（来源 docs/fea-homog-pbc.md）：全周期单胞 E⟨100⟩/E_s = ${law.C}·ρ^${law.n}（FANS cell，network，ρ∈[0.3,0.5]）`,
-    `按当前 ρ=${porosity01.toFixed(2)} 估 E∞/E_s ≈ ${Einf.toFixed(3)}`,
+    `按当前相对密度 ρ=${rho.toFixed(2)}（孔隙率 ${(porosity01 * 100).toFixed(0)}%）估 E∞/E_s ≈ ${Einf.toFixed(4)}`,
     `T1 律=k2 有限块口径偏差 ${t1[0]}% ~ ${t1[1]}%；⟨100⟩ 最软（Zener ${law.zenerRange[0]}–${law.zenerRange[1]}）`,
   ];
   if (key === 'gyroid') {

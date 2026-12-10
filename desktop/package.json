@@ -28,6 +28,7 @@
       "main.mjs",
       "preload.cjs",
       "package.json",
+      "toolchain-probe.mjs",
       "assets/**"
     ],
     "extraResources": [

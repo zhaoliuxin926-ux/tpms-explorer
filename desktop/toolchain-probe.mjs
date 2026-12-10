@@ -36,9 +36,15 @@ async function tryVersion(cmd, args, timeoutMs = 8000) {
   }
 }
 
-/** .bat：经 cmd.exe /c 参数数组（仍 shell:false） */
-async function tryBat(pathBat, args, timeoutMs = 15000) {
-  return tryVersion('cmd.exe', ['/c', pathBat, ...args], timeoutMs);
+async function tryBatFull(pathBat, args, timeoutMs = 15000) {
+  try {
+    const { stdout, stderr } = await execFileAsync('cmd.exe', ['/c', pathBat, ...args], {
+      shell: false, timeout: timeoutMs, windowsHide: true, env: sanitizedEnv(),
+    });
+    return `${stdout ?? ''}\n${stderr ?? ''}`;
+  } catch {
+    return null;
+  }
 }
 
 // ── Python ─────────────────────────────────────────────
@@ -76,7 +82,9 @@ export async function detectGmsh() {
       for (const name of ['gmsh.bat', 'gmsh.exe', 'gmsh']) {
         const g = path.join(scripts, name);
         if (!existsSync(g)) continue;
-        v = name.endsWith('.bat') ? await tryBat(g, ['--version'], 10000) : await tryVersion(g, ['--version']);
+        v = name.endsWith('.bat')
+          ? await tryBatFull(g, ['--version'], 10000)
+          : await tryVersion(g, ['--version']);
         if (v) return v;
       }
     }
@@ -85,7 +93,16 @@ export async function detectGmsh() {
 }
 
 // ── ABAQUS ─────────────────────────────────────────────
+/** 从 information=release 完整输出提取版本行；无匹配时取首个非空行截断 */
+export function extractAbaqusVersion(text) {
+  const m = /^Abaqus\s+\d{4}\b.*$/im.exec(String(text ?? ''));
+  if (m) return m[0].trim();
+  const first = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0);
+  return first ? first.slice(0, 120) : null;
+}
+
 export async function detectAbaqus() {
+  // 优先 ABAQUS_BAT 环境变量 → 去重猜测路径 → PATH
   const envBat = process.env.ABAQUS_BAT;
   const guesses = [
     ...(envBat ? [envBat] : []),
@@ -101,71 +118,38 @@ export async function detectAbaqus() {
     seen.add(k);
     return existsSync(g);
   });
-  // PATH 上的 abaqus/abaqus.bat 优先（若存在）
-  const pathHit = await tryBat('abaqus', ['information=release'], 15000);
-  if (pathHit) return extractAbaqusVersion(pathHit);
-  for (const g of candidates) {
-    const out = await tryBat(g, ['information=release'], 15000);
-    if (out) return extractAbaqusVersion(out);
-  }
-  return null;
-}
-
-function extractAbaqusVersion(line) {
-  // 只 tryBat 返回首行；首行可能是 "Abaqus JOB abaqus"——需完整输出
-  // 由 detectAbaqus 的 tryBat 封装改为完整输出后提取
-  const m = /^Abaqus\s+\d{4}\b.*$/im.exec(line);
-  return m ? m[0].trim() : line;
-}
-
-/** 完整输出版（供 detectAbaqus 升级：取多行） */
-async function tryBatFull(pathBat, args, timeoutMs = 15000) {
-  try {
-    const { stdout, stderr } = await execFileAsync('cmd.exe', ['/c', pathBat, ...args], {
-      shell: false, timeout: timeoutMs, windowsHide: true, env: sanitizedEnv(),
-    });
-    return `${stdout ?? ''}\n${stderr ?? ''}`;
-  } catch {
-    return null;
-  }
-}
-
-export async function detectAbaqusFull() {
-  const envBat = process.env.ABAQUS_BAT;
-  const guesses = [
-    ...(envBat ? [envBat] : []),
-    'D:\\SIMULIA\\Commands\\abaqus.bat',
-    'C:\\SIMULIA\\Commands\\abaqus.bat',
-    path.join('D:', 'SIMULIA', 'Commands', 'abaqus.bat'),
-    path.join('C:', 'SIMULIA', 'Commands', 'abaqus.bat'),
-  ];
-  const seen = new Set();
-  const candidates = guesses.filter((g) => {
-    const k = path.resolve(g);
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return existsSync(g);
-  });
-  // 先试 PATH
-  const viaPath = await tryBatFull('abaqus', ['information=release']);
-  if (viaPath) {
-    const ver = extractAbaqusVersion(viaPath);
-    if (ver) return ver;
-  }
   for (const g of candidates) {
     const out = await tryBatFull(g, ['information=release']);
     if (!out) continue;
     const ver = extractAbaqusVersion(out);
+    if (ver && /^Abaqus\s+\d{4}\b/i.test(ver)) return ver;
+  }
+  const viaPath = await tryBatFull('abaqus', ['information=release']);
+  if (viaPath) {
+    const ver = extractAbaqusVersion(viaPath);
     if (ver) return ver;
   }
   return null;
 }
 
 // ── COMSOL（盘上存在性，避免 JVM 挂起）────────────────
+export function parseComsolVersionFromDir(dirName) {
+  const m = /^COMSOL(\d)(\d+)$/i.exec(String(dirName ?? ''));
+  if (m) return `COMSOL ${m[1]}.${m[2]}`;
+  return null;
+}
+
 export async function detectComsol() {
+  // 优先 COMSOL_BATCH / COMSOL_COMPILE 显式指定
   const envBatch = process.env.COMSOL_BATCH || process.env.COMSOL_COMPILE;
+  if (envBatch && existsSync(envBatch)) {
+    let ver = null;
+    for (const seg of path.resolve(envBatch).split(path.sep)) {
+      ver = parseComsolVersionFromDir(seg) || ver;
+    }
+    return `${ver || 'COMSOL (installed)'} (${path.basename(envBatch)})`;
+  }
   const roots = [
-    ...(envBatch ? [path.dirname(path.dirname(path.dirname(path.resolve(envBatch))))] : []),
     'D:\\Program Files\\COMSOL',
     'C:\\Program Files\\COMSOL',
     'D:\\Program Files\\COMSOL Multiphysics',
@@ -180,31 +164,25 @@ export async function detectComsol() {
       for (const exeName of ['comsolbatch.exe', 'comsol.exe', 'comsolcompile.exe']) {
         const exe = path.join(root, ent, 'Multiphysics', 'bin', 'win64', exeName);
         if (!existsSync(exe)) continue;
-        // 不调用 -version（JVM >12s）；由目录名解析版本
         const ver = parseComsolVersionFromDir(ent) || 'COMSOL (installed)';
         return `${ver} (${exeName})`;
       }
     }
   }
-  // env 显式指定的 exe
-  if (envBatch && existsSync(envBatch)) {
-    return `COMSOL (installed) (${path.basename(envBatch)})`;
-  }
-  // PATH 短超时兜底（未命中安装目录时）
   const viaPath = await tryVersion('comsol', ['-version'], 3000);
   return viaPath;
 }
 
-export function parseComsolVersionFromDir(dirName) {
-  // COMSOL62 → COMSOL 6.2
-  const m = /^COMSOL(\d)(\d+)$/i.exec(dirName);
-  if (m) return `COMSOL ${m[1]}.${m[2]}`;
-  const m2 = /(\d)\.(\d+)/.exec(dirName);
-  if (m2) return `COMSOL ${m2[1]}.${m2[2]}`;
-  return null;
+// ── OpenFOAM（仅解析 stdout，忽略 WSL UTF-16LE 噪音）───
+/** 从 WSL/simpleFoam 输出提取路径；空/噪音文本返回 null */
+export function parseOpenfoamStdout(stdout) {
+  const cleaned = String(stdout ?? '').replace(/\0/g, '');
+  const line = cleaned.split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => /\/opt\/openfoam\S*|simpleFoam/i.test(l));
+  return line || null;
 }
 
-// ── OpenFOAM（仅解析 stdout，忽略 WSL UTF-16LE 噪音）───
 export async function detectOpenfoam() {
   const local = await tryVersion('simpleFoam', ['-help'], 10000);
   if (local) return local;
@@ -217,13 +195,8 @@ export async function detectOpenfoam() {
         windowsHide: true,
         env: sanitizedEnv(),
       });
-      // 完全忽略 stderr（WSL localhost 代理 UTF-16LE 噪音）
-      const cleaned = String(stdout ?? '').replace(/\0/g, '');
-      const line = cleaned.split(/\r?\n/).map((l) => l.trim())
-        .find((l) => /\/opt\/openfoam\S*|simpleFoam/i.test(l));
-      if (line) {
-        return `WSL OpenFOAM (${line})`;
-      }
+      const line = parseOpenfoamStdout(stdout);
+      if (line) return `WSL OpenFOAM (${line})`;
     } catch {
       /* 无 WSL 或超时 */
     }
@@ -236,7 +209,7 @@ export async function probeLocalToolchain() {
   const [pyVer, gmshVer, abqVer, ofVer, comsolVer] = await Promise.all([
     detectPython(),
     detectGmsh(),
-    detectAbaqusFull(),
+    detectAbaqus(),
     detectOpenfoam(),
     detectComsol(),
   ]);
