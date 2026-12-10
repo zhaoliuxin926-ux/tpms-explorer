@@ -125,3 +125,7 @@ desktop/.cache/
 desktop/generated/
 desktop/release/*.zip
 tpms/.verify/p2_shots.mjs
+
+# Python 字节码（W1 收编 sim/ 脚本防误入库）
+**/__pycache__/
+*.pyc

@@ -63,6 +63,39 @@
 - **历史 −17% E* 差距：artifact 假说证实（p60 第三点直接判决）**：同律口径（1.02·ρ̄^2.25）下，新 201 点 p60 EXPL E*=253.2 vs 律 260.4=**−2.8%**（T4 三点 −2.1~−3.8% 一致带），而历史 21 点 p60 EXPL 221.6 vs 同律=**−14.9%**——同工况同求解器类型，主差异为曲线分辨率（21→201 点）与试样口径（12.57→8 mm）。旧三点律的 E\*（Explicit）行 0.81·ρ̄^2.19 系旧粗曲线口径产物，**"Explicit 比 Standard 低 17%"不再是 Explicit 物理属性**；Rp0.2/平台两律不受影响（0.9% 跨求解器一致性与三点带内未变）。
 - **资产**：曲线 6 条归档 `sim/csv_archive/*EXPL45*.csv`（FIELD 200 帧 + HISTORY ~2000 点对照×3，两路径 Rp0.2 差 <0.3%）；能量 JSON `sim/out/*.energy.json`；事件溯源 `sim/out/jobs.jsonl`（3 行）；报告 `docs/fit-report-expl-t4.md`；deck sha256 见 jobs.jsonl。ODB 已清理（3.25+6.80+5.77 GB）。
 
+### T4 EXPL 畸变控制对照（2026-12-04 吸收 Abaqus_Compression_Template，预注册判读）
+
+- **动机**：T4 EXPL 三点中 p70/p50 在 42.6%/45.0% 应变处因单元翻转 fatal 截断（`deformation speed/wave speed` 比升至 1.4），密实化段（εd、σ50/σ60）不可观测；压缩模板固定核心对 C3D10M 一律 `DISTORTION CONTROL=YES` 并以 `ALLDC/ALLIE` 审计（≤2% PASS / 2–5% WARN / >5% FAIL）——同一问题的成建制止方案，本仓此前未启用。
+- **实验**：p70 k2 R20 cs4mm deck 与 T4 基线逐行同（缺省路径再生 sha256 逐位一致 `28c6c297…`），仅增 `*SECTION CONTROLS, DISTORTION CONTROL=YES` + `ALLDC` 能量输出（`p2_static_setup.py --distortion-control`，缺省路径零漂移）；Run A `--strain 0.45`（与基线同加载路径逐段对拍）→ 通过后 Run B `--strain 0.60`（密实化观测，不属标定点）；cpus=4/domains=4/单精度同基线（隔离 DC 单因素）。
+- **预注册判读（出数前落笔）**：
+
+| # | 检验 | 门槛 | 判读 |
+|---|---|---|---|
+| D-i | ε≤35% 段曲线 vs 基线 | 逐点相对差 <1% | DC 平台段惰性成立；1–5%=数值漂移（看 ALLDC）；>5%=DC 提前介入，不作结论 |
+| D-ii | Rp0.2 / E\*（toe 补偿） | 与基线 2.768 / 133.1 MPa 差 ≤1% | 弹性/屈服口径不受污染 |
+| D-iii | 通过性 | 到达应变 ≥0.449 | 截断消除成立 |
+| D-iv | max ALLDC/ALLIE | ≤2% PASS / 2–5% WARN / >5% FAIL | FAIL 则 DC 结果不可引用 |
+| D-v | 平台窗 KE/IE max <2%、ETOTAL 漂移 ≤1% IE peak | 维持 | 准静态认证不降级 |
+
+全部通过 → `--distortion-control` 列为密实化段观测的推荐开关；既有 T4 三点口径声明不变（三点仍为无 DC 的历史口径）。
+
+- **Run A 结果（2026-12-04，job `tpms_gyroid_k2_R20_p70_EXPL_DIST45`，deck sha256 `18028069…`，cpus=4）**：
+
+| # | 检验 | 实测 | 判读 |
+|---|---|---|---|
+| D-i | ε 5–35% 段曲线 vs 基线 | HISTORY 逐点相对差 mean +0.09% / max 0.62%（FIELD max 0.48%）；toe（ε≤5%）绝对差 ≤0.49 N（5% 处载荷 265.8 N）；首个 >1% 点在 ε=40.3%（基线崩溃前兆带内） | PASS |
+| D-ii | E\* / Rp0.2（fit-batch 内核） | E\* 133.34 vs 133.09（+0.19%，FIELD）/ 134.37 vs 133.60（+0.57%，HIST）；Rp0.2 2.772 vs 2.768（+0.15%）/ 2.747 vs 2.760（−0.49%） | PASS |
+| D-iii | 通过性 | 到达 45.00%（26,572 增量，COMPLETED SUCCESSFULLY）；基线 42.60% fatal | PASS |
+| D-iv | max ALLDC/ALLIE | 2.5e-5%（平台窗 9.6e-6%） | PASS |
+| D-v | 平台窗 KE/IE、ETOTAL 漂移 | KE/IE mean 0.520% / max 0.858%；PW/IE ≤0.051%；ETOTAL 漂移 0.0068% IE peak | PASS |
+
+- **如实披露（Run A）**：①**DC 全程未触发（ALLDC≈0）**——"通过 45%"不能归因为"触发耗能"。DC 开启改变了单元稳定时间增量估计（初始质量缩放 5895%→6543%，+11%），两条数值轨迹自始不同，本对照**不能分离因果**（基线 fatal 属局部翻转临界事件）；仅能断言：DC deck 在同一加载路径下通过 45% 且弹性/屈服/平台口径不受污染。②新观测：45% 处 σ=6.17 MPa，较平台窗均值（4.99）高 24%（43%→45%：5.84→6.17）——密实化起始迹象；fit-batch 判 εd"未观察"（η 极值仍在末点）。③弹性/屈服窗 KE/IE（20.9% / 6.42%）略高于基线（19.0% / 5.75%），与质量缩放 +11% 同向（KE∝质量），诊断窗不入判据。资产：曲线 `sim/out/csv_expl_t4/gyroid_k2_R20_p70_EXPL45DC_{curve,hist}.csv`、能量 JSON `sim/out/rve_real_abq/tpms_gyroid_k2_R20_p70_EXPL_DIST45.energy.json`（协议对照件，按 B1 先例留 sim/out 不归档）。
+
+- **Run B 结果（→60%，job `tpms_gyroid_k2_R20_p70_EXPL_DIST60`，deck 仅顶面位移 −3.6→−4.8 mm）**：到达 60.00%（COMPLETED SUCCESSFULLY，wallclock 44 min）；KE/IE 全程（ε>5%）max 1.51%（平台窗 mean/max 1.07%/1.32%）、无 KE 尖峰；ETOTAL 漂移 0.0157%；ALLDC≈0（DC 在密实化段仍未触发耗散）。
+- **T4 首次密实化观测（p70）**：εd=0.498（fit-batch，顶面反力口径 η 内部极值，η_max=0.375）、W(εd)=2.48、**W(0.60)=3.285 MJ/m³**（顶/底/均值三口径一致 ±0.03%）、σ(50%)/σ(60%)=6.64/9.94 MPa（平台 [20,30] 窗 4.97 的 1.34/2.00 倍）；上翘始于 ~38%（σ>1.1×平台[20,30] 的首个应变 0.378）——现行平台窗 [20,40] 已含上翘起点（[20,30] 窗均值低 1.2%）。
+- **顶/底反力平衡审计**（压缩模板门 2；新工具 `sim/p2_force_balance.py`，FIELD 帧后处理、deck 零改动）：Run A PASS（max\|F_top−F_bot\|/峰值 2.98%）；**Run B WARN（5.84% 峰值；ε=40.4% 处占瞬时力 9.6%，37.8–41.5% 为持续段非单帧尖峰）**——KE/IE<2% 掩盖了质量缩放（66–118×）试样在密实化上翘段的惯性滞后：顶面反力相对顶底均值在 38–41% 偏高至 ~9%、49–50% 偏低 ~6%。εd 对反力口径敏感：顶面 0.498 / 顶底均值 0.547；σ(40%)=6.07（顶）/ 5.79（均值）。
+- **结论（证据内）**：①`--distortion-control` 使 T4 EXPL 可进入密实化段，E\*/Rp0.2/平台口径不受污染（Run A）；②DC 经由稳定时间增量下限起作用（ALLDC≡0、初始质量缩放 +11%），非"触发吸能"；③密实化段（ε>38%）数据带**准静态 WARN**——顶面反力口径含 5–10% 惯性滞后，引用须用顶底均值，或降质量缩放/加长 T（压缩模板缺省应变率 0.10/s，本链 0.45/5ms 平均 90/s，约快 900 倍——模板以步数换准静态）；④上翘区对加载路径敏感（ε_max 0.45 vs 0.60 两条 smooth-step 路径等应变处差 2–10%，≤34% 段 ≤1.4%）。资产：曲线/能量历史/逐帧反力 `sim/out/csv_expl_t4/gyroid_k2_R20_p70_EXPL60DC_{curve,hist,energy,rf}.csv`、能量 JSON `…DIST60.energy.json`；两例 ODB（各 3.8 GB）已清理，deck 留 `sim/out/rve_real_abq/`（45%：sha256 `18028069…`；60%：`gyroid_k2_R20_p70_cs4mm_EXPL5ms+DC_s60_static.inp`，sha256 `7d5a4877…`）。
+
 ## diamond 族扩展（进行中，2026-11-01 启动）
 
 - 动机：specimens S3_D60/S4_D75 的试验参照空白；p0_generate.py 扩 `--type diamond`
@@ -181,7 +214,9 @@
     点（E\*）的准静态性待加载时间与质量缩放敏感性验证（见判别验证待办）；
   - ALLPW<0.02% ✓；
 - 密度域 ρ̄∈[0.3, 0.5]（三点）/ k≥2（k2→k3/k4 待验证）/ 压缩单轴（无剪切/多向）；
-- εd 未观察（45% 应变未密实化）——W 系截至 ε=0.451 积分，非"至密实化吸能"；
+- εd 未观察（三点标定曲线均止于 45% 应变）——W 系截至 ε=0.451 积分，非"至密实化吸能"【2026-12-04 增补：
+  开启畸变控制后 p70 跑通 60%，观测到密实化（εd≈0.50–0.55，准静态 WARN），见「T4 EXPL 畸变控制对照」；
+  三点标定口径不变】；
 - Standard 隐式压至 ε≥0.40 不可达（三路线 17~21% 应变死点齐，见大应变 plan 定界终表）；
 - estimate CLI 的 `feaCalibration` 字段（gyroid）自动携带本表结论；
 - **数字孪生压溃卡与 SEA 卡已分族迁移（2026-10-31 第二批）**：`type` 参数使平台参照走

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Phase 2 前处理组装器：p1_mesh.py 裸网格 .inp -> 完整 ABAQUS Static 压缩算例 _static.inp。
+"""Phase 2 前处理组装器：p1_mesh.py 裸网格 .inp -> 完整 ABAQUS Standard/Explicit 压缩算例 _static.inp。
 
 T2 方案落地（含讨论修正，见 collab/antigravity/2026-10-29-T2-ABAQUS-static-scheme.md）：
 - ELSET 注入：meshio 产物只有 *NODE/*ELEMENT 无单元集——*ELSET, ELSET=ESOLID, GENERATE
@@ -13,6 +13,9 @@ T2 方案落地（含讨论修正，见 collab/antigravity/2026-10-29-T2-ABAQUS-
   python sim/p2_static_setup.py sim/out/gyroid_k2_p60.inp [--strain 0.02] [--E 2000] [--nu 0.3]
       [--plastic] [--nlgeom] [--contact] [--h X] [--w X] [--t X]
   大应变压缩（ISO 13314 全特征）典型组合：--strain 0.30 --nlgeom --plastic --contact
+  Explicit 准静态（T4 塑性段标定口径，fea-calibration.md「T4 EXPL 三点」）：
+      --strain 0.45 --explicit 5.0 --mass-dt 2e-7 --nlgeom --plastic --contact --friction 0.3
+      [--distortion-control]（密实化段防单元翻转截断，能量审计 ALLDC/ALLIE ≤2%）
 产物：同目录 <stem>_static.inp，配 ABAQUS：abaqus job=<stem>_static cpus=4 interactive
 """
 import argparse
@@ -57,7 +60,7 @@ def parse_mesh_inp(path: Path):
 def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
              h_override=None, w_override=None, t_override=None,
              plastic=False, nlgeom=False, contact=False, contact_stab=False,
-             friction=0.0, explicit_ms=None, mass_dt=None) -> Path:
+             friction=0.0, explicit_ms=None, mass_dt=None, distortion_control=False) -> Path:
     lines, nodes, max_eid, n_elems = parse_mesh_inp(mesh_inp)
     if explicit_ms:
         # Explicit 无 C3D10：换修正二阶四面体 C3D10M（大变形+接触鲁棒）
@@ -84,7 +87,8 @@ def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
     # 并存将当场踩中）。缺省命名必须含全部影响产物的自由参数。
     feats = ("+".join(s for s, on in (("NLGEOM", nlgeom), ("PLASTIC", plastic), ("CONTACT", contact),
                                       (f"MU{friction:g}", friction > 0.0),
-                                      (f"EXPL{(explicit_ms or 0):g}ms", bool(explicit_ms))) if on)) or "LE"
+                                      (f"EXPL{(explicit_ms or 0):g}ms", bool(explicit_ms)),
+                                      ("DC", distortion_control)) if on)) or "LE"
     out = mesh_inp.with_name(f"{mesh_inp.stem}_{feats}_static.inp")
 
     buf = []
@@ -102,7 +106,14 @@ def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
 
     nset("NSET_BOTTOM", bot)
     nset("NSET_TOP", top)
-    buf.append("*SOLID SECTION, ELSET=ESOLID, MATERIAL=TPMS_MAT")
+    if distortion_control:
+        # 单元畸变控制（2026-12-04 吸收 Abaqus_Compression_Template 固定核心）：C3D10M 压溃段
+        # 负体积翻转的成建制止方案（T4 p70/p50 在 42.6%/45.0% 应变处 fatal 截断的直接对策）；
+        # 人工畸变控制能量 ALLDC 同步入能量审计（p2_energy_audit：占 ALLIE ≤2% PASS）
+        buf.append("*SECTION CONTROLS, NAME=SCDIST, DISTORTION CONTROL=YES")
+        buf.append("1.0,")
+    buf.append("*SOLID SECTION, ELSET=ESOLID, MATERIAL=TPMS_MAT"
+               + (", CONTROLS=SCDIST" if distortion_control else ""))
     buf.append("*MATERIAL, NAME=TPMS_MAT")
     buf.append("*ELASTIC")
     buf.append(f"{E:.2f}, {nu:.4f}")
@@ -171,7 +182,8 @@ def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
         # ALLVD/ALLFD=粘性/摩擦耗散；ETOTAL=能量守恒审计。DMASS 本版 Abaqus *ENERGY OUTPUT
         # 不收（datacheck 实证 ERR）——质量缩放加质证据走 .sta 的 PERCENT CHNG MASS 列
         buf.append("*ENERGY OUTPUT")
-        buf.append("ALLKE, ALLIE, ALLPW, ALLCW, ALLAE, ALLVD, ALLFD, ETOTAL")
+        buf.append("ALLKE, ALLIE, ALLPW, ALLCW, ALLAE, ALLVD, ALLFD, ETOTAL"
+                   + (", ALLDC" if distortion_control else ""))
         # 长作业断点保护（PG v2 同款：OVERLAY 单态+60 区间——标定组批量/大单元作业保险）
         buf.append("*RESTART, WRITE, OVERLAY, NUMBER INTERVAL=60")
     buf.append("*END STEP")
@@ -207,10 +219,15 @@ def main() -> int:
     ap.add_argument("--h", type=float, default=None, help="覆盖 lengthMm（缺省=几何 bbox Z）")
     ap.add_argument("--w", type=float, default=None)
     ap.add_argument("--t", type=float, default=None)
+    ap.add_argument("--distortion-control", action="store_true",
+                    help="Explicit 单元畸变控制（*SECTION CONTROLS, DISTORTION CONTROL=YES + ALLDC 能量输出）"
+                         "——压溃/密实化段防负体积翻转截断；须配合 --explicit")
     a = ap.parse_args()
+    if a.distortion_control and not a.explicit:
+        ap.error("--distortion-control 须配合 --explicit（Explicit 专用）")
     assemble(Path(a.mesh_inp), a.strain, a.E, a.nu, a.h, a.w, a.t,
              a.plastic, a.nlgeom, a.contact, a.contact_stab, a.friction,
-             a.explicit, a.mass_dt)
+             a.explicit, a.mass_dt, a.distortion_control)
     return 0
 
 

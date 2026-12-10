@@ -4,7 +4,8 @@
 坑位对策（plan 八坑表 #4）：tet10 在 Gmsh msh 与 ABAQUS inp 之间的节点排列差异
 由 meshio 的 permute 处理；inp 中材料/截面/ELSET 属 Phase 2 模板拼接，此处只出几何网格。
 
-用法：python sim/p1_mesh.py <stl路径> [--lmax 0.5] [--dim mm]
+用法：python sim/p1_mesh.py <stl路径> [--lmax 0.5]
+（lmax 仅作单元尺寸上限；缺省名/多域拼接/质量审计见各函数注释）
 验证 gate：单元体积符号全正（tet10 前 4 角点行列式>0 ⇒ 节点序正确）。
 """
 import argparse

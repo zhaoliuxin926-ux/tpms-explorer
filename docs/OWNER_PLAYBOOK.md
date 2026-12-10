@@ -98,6 +98,18 @@ flowchart TB
 - 代理偏差：$R_{p0.2}$ 三点同号约 **+8.6% / +9.4% / +11.0%**（顺序 **p70 / p60 / p50**；**维持不升档**，按预注册规则）；平台应力三点带内。
 - **准静态判据**：动能/内能 KE/IE **< 5%**；**T = 5 ms** 口径稳定（T=10/20 ms 漂移 <2% 实测）。
 
+### 2.4b PBC 全周期均质化与有限尺寸效应锚点
+
+来源：[docs/fea-homog-pbc.md](fea-homog-pbc.md)（W1 自工位机只读收编）。
+
+| 量 | 值 | 口径 |
+|---|---|---|
+| Gyroid PBC 幂律 | **0.9057·ρ^2.1328** | 全周期边界（FANS rod 系列） |
+| Diamond PBC 幂律 | **0.7137·ρ^1.9815** | 同上 |
+| Gyroid 自由侧面刚度比（k=1/2/3/∞） | **74.6% / 86.2% / 90.1% / 100%** | 有限块 vs 无限介质 |
+
+要点：T1 律=k2 有限块口径，对无限介质约 0~4% 上偏；⟨100⟩ 取向最软；自由侧面亏损近似 ∝ 1/k。
+
 ### 2.5 流体侧锚（Darcy + Forchheimer + WSS）
 
 来源：[docs/cfd-wss-window-caliber.md](cfd-wss-window-caliber.md)。
@@ -172,7 +184,7 @@ flowchart TB
 
 | 项 | 说明 | 状态 |
 |---|---|---|
-| **工位机 PBC 合流** | `qi-workstation`（`D:\GITHUB\tpms`）上 **11 处未提交** PBC 均质化资产（`sim/homog/`、`docs/fea-homog-pbc.*`、`sim/p2_force_balance.py` 等） | **挂账保留**；UU 映射开启后**单独安全合流**，严禁 `git reset --hard` 覆盖其工作树 |
+| **工位机 PBC 合流** | `qi-workstation`（`D:\GITHUB\tpms`）上 11 处 PBC 均质化资产 | **已于 W1 收编入库**（`docs/fea-homog-pbc.md`、`sim/homog/`、`sim/p2_force_balance.py`、`sim/p2_static_setup.py --distortion-control` 等）；工位机工作树仍 `ecb67af` + 11 项，**100% 只读未改** |
 | Rp0.2 系统性 ~10% 偏移 | 三点同号，归因卡待外裁 | 维持不升档，见 [fea-calibration.md](fea-calibration.md) |
 | 完整 50 门 CI 于 v1.4 终局 | 见本文 §4 与交工报告 | 本地实跑记录在案 |
 
