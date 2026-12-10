@@ -170,9 +170,81 @@ export function formatFluidBand(): string {
   );
 }
 
+// ── PBC 全周期均质化与有限尺寸 k 锚点（W2-2，只读对照层）──
+// 数值逐字取自 docs/fea-homog-pbc.md / .json；严禁改动 gibson-ashby/T1 律/任何预测公式。
+
+export interface PbcPowerLaw {
+  C: number;
+  n: number;
+  rhoRange: [number, number];
+  /** T1 律=k2 有限块口径相对无限介质的偏差区间（%） */
+  t1BiasPct: [number, number] | [number, number];
+  zenerRange: [number, number];
+  /** E111/E100 在 ρ 三点（低/中/高） */
+  e111OverE100: [number, number, number];
+}
+
+export const PBC_POWER_LAWS: Record<'gyroid' | 'diamond', PbcPowerLaw> = {
+  gyroid: {
+    C: 0.9057,
+    n: 2.1328,
+    rhoRange: [0.3, 0.5],
+    t1BiasPct: [0, 4],
+    zenerRange: [1.282, 1.644],
+    e111OverE100: [1.53, 1.37, 1.23],
+  },
+  diamond: {
+    C: 0.7137,
+    n: 1.9815,
+    rhoRange: [0.3, 0.5],
+    t1BiasPct: [-1.1, 3.7],
+    zenerRange: [1.686, 2.078],
+    e111OverE100: [1.86, 1.70, 1.55],
+  },
+};
+
+export interface PbcFiniteKPoint {
+  k: number | 'inf';
+  E_MPa: number;
+  ratioPct: number;
+  lossPct: number;
+}
+
+/** Gyroid network，ρ≈0.298，R=48，裸 rod 外推 vs E_cell=137.23 MPa */
+export const PBC_FINITE_SIZE_K: readonly PbcFiniteKPoint[] = [
+  { k: 1, E_MPa: 102.43, ratioPct: 74.6, lossPct: -25.4 },
+  { k: 2, E_MPa: 118.26, ratioPct: 86.2, lossPct: -13.8 },
+  { k: 3, E_MPa: 123.58, ratioPct: 90.1, lossPct: -9.9 },
+  { k: 'inf', E_MPa: 137.23, ratioPct: 100.0, lossPct: 0 },
+];
+
+/**
+ * PBC 边界口径对照行（只读披露，不参与预测）。
+ * 仅 gyroid / diamond 有实测锚；其他族返回 null（不强行外推）。
+ */
+export function formatPbcBand(type: string, porosity01: number, periods: number): string | null {
+  const key = type === 'gyroid' || type === 'diamond' ? type : null;
+  if (!key) return null;
+  const law = PBC_POWER_LAWS[key];
+  const Einf = law.C * Math.pow(Math.max(0.01, porosity01), law.n);
+  const t1 = law.t1BiasPct;
+  const parts = [
+    `PBC 边界口径对照（来源 docs/fea-homog-pbc.md）：全周期单胞 E⟨100⟩/E_s = ${law.C}·ρ^${law.n}（FANS cell，network，ρ∈[0.3,0.5]）`,
+    `按当前 ρ=${porosity01.toFixed(2)} 估 E∞/E_s ≈ ${Einf.toFixed(3)}`,
+    `T1 律=k2 有限块口径偏差 ${t1[0]}% ~ ${t1[1]}%；⟨100⟩ 最软（Zener ${law.zenerRange[0]}–${law.zenerRange[1]}）`,
+  ];
+  if (key === 'gyroid') {
+    const ks = PBC_FINITE_SIZE_K.map((p) => `k=${p.k}:${p.ratioPct}%`).join(' / ');
+    parts.push(`自由侧面刚度比（ρ≈0.298 裸 rod vs E_cell）${ks}`);
+  }
+  parts.push(`（k=${periods} 为当前设计周期数；本行为只读边界对照，不改预测）`);
+  return parts.join('　');
+}
+
 /** 综合判读：固体侧 + 流体侧（供工程观察卡一键展示） */
 export function formatCalibrationSummary(type: string, porosity01: number, periods: number): string {
   const nb = matchExplNeighborhood(type, porosity01, periods);
   const solid = nb && nb.inBand ? formatExplBand(nb) : formatExtrapolation(type, porosity01, periods);
-  return solid + '\n' + formatFluidBand();
+  const pbc = formatPbcBand(type, porosity01, periods);
+  return solid + '\n' + formatFluidBand() + (pbc ? '\n' + pbc : '');
 }

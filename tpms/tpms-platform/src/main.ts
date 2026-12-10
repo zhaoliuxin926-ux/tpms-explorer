@@ -55,7 +55,7 @@ import { CaliperTool } from './measure/caliper';
 import { exportSliceSVG } from './measure/svg-slice-exporter';
 import { bindWizard, bindTierChrome } from './controllers/wizard-controller';
 import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } from './controllers/sidebar-controller';
-import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand } from './core/calibrated-benchmarks';
+import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand, formatPbcBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
 import { baseGeo, setBaseGeo, lastImpactStats, setLastImpactStats } from './core/app-context';
 import { registerExportController, runSweep, enterFigureMode, handleExport, resolveBuildTrio, voxelUnsupportedReasons, abortSweep, buildDesignFile } from './controllers/export-controller';
@@ -3345,9 +3345,11 @@ function refreshCalibrationBand(): void {
   const s = getState();
   const eps = s.porosity / 100;
   const nb = matchExplNeighborhood(s.type, eps, s.cellSize);
-  const text = nb && nb.inBand
+  const pbc = formatPbcBand(s.type, eps, s.cellSize);
+  const text = (nb && nb.inBand
     ? formatExplBand(nb) + '\n' + formatFluidBand()
-    : formatExtrapolation(s.type, eps, s.cellSize) + '\n' + formatFluidBand();
+    : formatExtrapolation(s.type, eps, s.cellSize) + '\n' + formatFluidBand())
+    + (pbc ? '\n' + pbc : '');
   for (const id of ['cal-band', 'cal-band-pareto', 'cal-band-expfit']) {
     const el = document.getElementById(id);
     if (el) {

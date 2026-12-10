@@ -237,5 +237,31 @@ const ok = (n, cond, info = '') => {
   cleanup();
 }
 
+
+// ── 5. W2-2 PBC 锚点 + toolchain-probe 解析（2026-12-10）──
+{
+  const { mod: cb, cleanup: c1 } = await loadTs('core/calibrated-benchmarks.ts');
+  ok('pbc: gyroid C/n', cb.PBC_POWER_LAWS.gyroid.C === 0.9057 && cb.PBC_POWER_LAWS.gyroid.n === 2.1328);
+  ok('pbc: diamond C/n', cb.PBC_POWER_LAWS.diamond.C === 0.7137 && cb.PBC_POWER_LAWS.diamond.n === 1.9815);
+  ok('pbc: k 系列 4 点', cb.PBC_FINITE_SIZE_K.length === 4
+    && cb.PBC_FINITE_SIZE_K[0].ratioPct === 74.6
+    && cb.PBC_FINITE_SIZE_K[3].ratioPct === 100.0);
+  const g = cb.formatPbcBand('gyroid', 0.7, 3);
+  ok('pbc: gyroid 格式化含幂律与 k 比', typeof g === 'string' && g.includes('0.9057') && g.includes('74.6%') && g.includes('fea-homog-pbc'));
+  ok('pbc: schwarz 返回 null', cb.formatPbcBand('schwarz', 0.7, 3) === null);
+  ok('pbc: formatCalibrationSummary 含 PBC 行', cb.formatCalibrationSummary('diamond', 0.65, 2).includes('PBC'));
+  c1();
+}
+{
+  const { mod: tp, cleanup: c2 } = await import('node:module').then(() => ({ mod: null, cleanup: () => {} }));
+  void tp; void c2;
+  // toolchain-probe 是 .mjs，直接动态 import
+  const { parseComsolVersionFromDir, detectComsol } = await import('file:///D:/TPMS%20Workflow/tpms-explorer/desktop/toolchain-probe.mjs');
+  ok('probe: COMSOL62 → 6.2', parseComsolVersionFromDir('COMSOL62') === 'COMSOL 6.2');
+  ok('probe: COMSOL63 → 6.3', parseComsolVersionFromDir('COMSOL63') === 'COMSOL 6.3');
+  ok('probe: 非 COMSOL 目名返回 null', parseComsolVersionFromDir('NotComsol') === null);
+  ok('probe: detectComsol 不挂起且返回字符串或 null', typeof (await detectComsol()) === 'string' || (await detectComsol()) === null);
+}
+
 console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
