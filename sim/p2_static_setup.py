@@ -11,12 +11,17 @@ T2 方案落地（含讨论修正，见 collab/antigravity/2026-10-29-T2-ABAQUS-
 
 用法（仓库根执行）：
   python sim/p2_static_setup.py sim/out/gyroid_k2_p60.inp [--strain 0.02] [--E 2000] [--nu 0.3]
-      [--plastic] [--nlgeom] [--contact] [--h X] [--w X] [--t X]
+      [--plastic] [--nlgeom] [--contact] [--h X] [--w X] [--t X] [--strain-tag] [--out <path>]
   大应变压缩（ISO 13314 全特征）典型组合：--strain 0.30 --nlgeom --plastic --contact
   Explicit 准静态（T4 塑性段标定口径，fea-calibration.md「T4 EXPL 三点」）：
       --strain 0.45 --explicit 5.0 --mass-dt 2e-7 --nlgeom --plastic --contact --friction 0.3
       [--distortion-control]（密实化段防单元翻转截断，能量审计 ALLDC/ALLIE ≤2%）
-产物：同目录 <stem>_static.inp，配 ABAQUS：abaqus job=<stem>_static cpus=4 interactive
+产物：缺省同目录 <mesh_stem>_<feats>_static.inp（feats = 已启用的 NLGEOM/PLASTIC/CONTACT/MUμ/EXPL{T}ms/DC
+  以 + 相连，全关为 LE），配 ABAQUS：abaqus job=<stem>_static cpus=4 interactive
+  --strain 不进缺省名：仅应变不同的两份 deck 同名互覆（bugs.md 2026-12-04）。同目录并存须显式二选一：
+    --strain-tag  feats 串末尾追加 +s{应变×100}（0.45→+s45、0.025→+s2p5），如 <mesh_stem>_EXPL5ms+DC+s45_static.inp
+    --out <path>  显式指定输出 .inp 路径（指定后 --strain-tag 不再影响文件名）
+  两开关缺省全关：缺省文件名与 deck 内容逐字节不变（cae-daemon.mjs 调用链与历史标定再生 sha256 零漂移）。
 """
 import argparse
 import sys
@@ -57,10 +62,19 @@ def parse_mesh_inp(path: Path):
     return lines, nodes, max_eid, n_elems
 
 
+def strain_tag_text(strain: float) -> str:
+    """--strain-tag 的文件名片段：|strain|×100 的 %g，小数点写作 p（0.45→s45，0.025→s2p5）。
+
+    取绝对值与 disp = -abs(strain)·h 同口径：符号不改变 deck 内容，故也不进名。
+    """
+    return "s" + format(abs(strain) * 100.0, "g").replace(".", "p")
+
+
 def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
              h_override=None, w_override=None, t_override=None,
              plastic=False, nlgeom=False, contact=False, contact_stab=False,
-             friction=0.0, explicit_ms=None, mass_dt=None, distortion_control=False) -> Path:
+             friction=0.0, explicit_ms=None, mass_dt=None, distortion_control=False,
+             strain_tag=False, out=None) -> Path:
     lines, nodes, max_eid, n_elems = parse_mesh_inp(mesh_inp)
     if explicit_ms:
         # Explicit 无 C3D10：换修正二阶四面体 C3D10M（大变形+接触鲁棒）
@@ -89,7 +103,11 @@ def assemble(mesh_inp: Path, strain: float, E: float, nu: float,
                                       (f"MU{friction:g}", friction > 0.0),
                                       (f"EXPL{(explicit_ms or 0):g}ms", bool(explicit_ms)),
                                       ("DC", distortion_control)) if on)) or "LE"
-    out = mesh_inp.with_name(f"{mesh_inp.stem}_{feats}_static.inp")
+    if strain_tag:
+        # 应变标签（2026-12-12）：feats 串末尾追加 +s{pct}——仅应变不同的两份 deck 同目录并存不互覆。
+        # 缺省名沿用历史格式（兼容红线：cae-daemon 调用链与历史标定再生 sha256 零漂移），应变只进显式标签
+        feats += "+" + strain_tag_text(strain)
+    out = Path(out) if out is not None else mesh_inp.with_name(f"{mesh_inp.stem}_{feats}_static.inp")
 
     buf = []
     buf.append("*HEADING")
@@ -222,12 +240,17 @@ def main() -> int:
     ap.add_argument("--distortion-control", action="store_true",
                     help="Explicit 单元畸变控制（*SECTION CONTROLS, DISTORTION CONTROL=YES + ALLDC 能量输出）"
                          "——压溃/密实化段防负体积翻转截断；须配合 --explicit")
+    ap.add_argument("--strain-tag", action="store_true",
+                    help="缺省文件名追加应变标签：feats 串末尾加 +s{应变×100}（--strain 0.45→+s45、0.025→+s2p5）"
+                         "——仅应变不同的两份 deck 同目录并存不互覆；缺省关闭=文件名沿用历史格式（应变不进名）")
+    ap.add_argument("--out", type=str, default=None, metavar="PATH",
+                    help="显式指定输出 .inp 路径（缺省=同目录 <mesh>_<feats>_static.inp；指定后 --strain-tag 不改文件名）")
     a = ap.parse_args()
     if a.distortion_control and not a.explicit:
         ap.error("--distortion-control 须配合 --explicit（Explicit 专用）")
     assemble(Path(a.mesh_inp), a.strain, a.E, a.nu, a.h, a.w, a.t,
              a.plastic, a.nlgeom, a.contact, a.contact_stab, a.friction,
-             a.explicit, a.mass_dt, a.distortion_control)
+             a.explicit, a.mass_dt, a.distortion_control, a.strain_tag, a.out)
     return 0
 
 
