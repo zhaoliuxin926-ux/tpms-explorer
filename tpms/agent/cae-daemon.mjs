@@ -151,17 +151,85 @@ function winToWsl(winPath) {
   return `/mnt/${drive}${rest}`;
 }
 
+/** 剥离密钥类环境变量（API_KEY/SECRET/TOKEN/BYO_KEY），防止终端直启 daemon 时泄漏进 <job>.env */
+const SECRET_ENV_KEY_RE = /API_KEY|SECRET|TOKEN|BYO_KEY/i;
+
+export function sanitizedEnv(baseEnv = process.env) {
+  /** @type {Record<string, string|undefined>} */
+  const out = {};
+  for (const [k, v] of Object.entries(baseEnv || {})) {
+    if (SECRET_ENV_KEY_RE.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function stripNulls(s) {
+  return String(s == null ? '' : s).replace(/\0/g, '');
+}
+
 async function quickExec(cmd, args, timeout = 8000) {
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       timeout,
       windowsHide: true,
       maxBuffer: 1024 * 1024,
+      env: sanitizedEnv(),
     });
-    return { ok: true, out: `${stdout}\n${stderr}`.trim() };
+    const outStd = stripNulls(stdout);
+    const outErr = stripNulls(stderr);
+    return { ok: true, stdout: outStd, stderr: outErr, out: `${outStd}\n${outErr}`.trim() };
   } catch (err) {
-    return { ok: false, out: String(err?.stderr || err?.stdout || err?.message || err).trim() };
+    const outStd = stripNulls(err?.stdout);
+    const outErr = stripNulls(err?.stderr);
+    const out = (outStd || outErr || String(err?.message || err)).trim();
+    return { ok: false, stdout: outStd, stderr: outErr, out };
   }
+}
+
+/**
+ * 纯函数：只解析 WSL 探针 stdout（忽略 WSL UTF-16LE stderr 代理噪音）。
+ * ofReady = 含 OF13_OK；gmshWslLine = 首个版本号行（^\d+\.\d+），无则 null。
+ */
+export function parseWslProbeStdout(stdout) {
+  const text = stripNulls(stdout);
+  const ofReady = text.includes('OF13_OK');
+  const gmshWslLine = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => /^\d+\.\d+/.test(l)) || null;
+  return { ofReady, gmshWslLine };
+}
+
+/**
+ * 纯函数：按实证应变档位构造 p2_static_setup.py 参数。
+ *   strain < 0.10            → 纯线弹性（仅 --strain）
+ *   0.10 <= strain < 0.30    → Standard 组合（--plastic --nlgeom --contact --contact-stab）
+ *   strain >= 0.30           → T4/B1 实证准静态 Explicit（--friction 0.3 --explicit 5.0 --mass-dt 2e-7，
+ *                              不再传 --contact-stab 与旧 --explicit 2.0）
+ * params.distortionControl === true 时追加 --distortion-control（Explicit 专用）。
+ */
+export function buildAbaqusP2Args(simDir, inpMeshPath, strain, params = {}) {
+  const args = [
+    path.join(simDir, 'p2_static_setup.py'),
+    inpMeshPath,
+    '--strain', String(strain),
+  ];
+  if (strain >= 0.30) {
+    const friction = params.friction != null ? params.friction : 0.3;
+    const explicitMs = params.explicitMs != null ? params.explicitMs : 5.0;
+    const massDt = params.massDt != null ? params.massDt : 2e-7;
+    args.push(
+      '--plastic', '--nlgeom', '--contact',
+      '--friction', String(friction),
+      '--explicit', String(explicitMs),
+      '--mass-dt', String(massDt),
+    );
+    if (params.distortionControl === true) args.push('--distortion-control');
+  } else if (strain >= 0.10) {
+    args.push('--plastic', '--nlgeom', '--contact', '--contact-stab');
+  }
+  return args;
 }
 
 export async function probeCaeEnvironment() {
@@ -172,15 +240,23 @@ export async function probeCaeEnvironment() {
 
   const [pyRes, ntopVer, wslRes] = await Promise.all([
     quickExec('python', ['--version'], 5000),
-    fs.existsSync(PATHS.ntopcl) ? quickExec(PATHS.ntopcl, ['--version'], 6000) : Promise.resolve({ ok: false, out: 'missing' }),
-    quickExec('wsl', ['-d', WSL_DISTRO, 'bash', '-lc', 'test -d /opt/openfoam13 && echo OF13_OK; which gmsh >/dev/null && gmsh --version 2>/dev/null | head -n 1'], 8000),
+    fs.existsSync(PATHS.ntopcl) ? quickExec(PATHS.ntopcl, ['--version'], 6000) : Promise.resolve({ ok: false, stdout: '', stderr: '', out: 'missing' }),
+    // 两段均 if 形式恒零退出：gmsh 未装时不再把整条探针拖成非零退出（OpenFOAM 误报 false 根因）；
+    // 20s 覆盖 WSL 冷启动。stdout 单独解析，避开 WSL UTF-16LE stderr 代理噪音。
+    quickExec(
+      'wsl',
+      [
+        '-d', WSL_DISTRO, 'bash', '-lc',
+        '(if test -d /opt/openfoam13; then echo OF13_OK; fi); (if command -v gmsh >/dev/null 2>&1; then gmsh --version 2>/dev/null | head -n 1; fi)',
+      ],
+      20000,
+    ),
   ]);
 
   const abaqusInstalled = fs.existsSync(PATHS.abaqus);
   const comsolInstalled = fs.existsSync(PATHS.comsolCompile) && fs.existsSync(PATHS.comsolBatch);
 
-  const ofReady = wslRes.ok && wslRes.out.includes('OF13_OK');
-  const gmshWslLine = wslRes.out.split(/\r?\n/).find((l) => /^\d+\.\d+/.test(l.trim())) || null;
+  const { ofReady, gmshWslLine } = parseWslProbeStdout(wslRes.stdout);
 
   const recentFiles = [];
   if (fs.existsSync(SIM_OUT_DIR)) {
@@ -252,7 +328,7 @@ function appendLog(job, chunk) {
 function runSubprocess(job, cmd, args, cwd = REPO_ROOT) {
   return new Promise((resolve) => {
     appendLog(job, `$ ${cmd} ${args.join(' ')}`);
-    const child = spawn(cmd, args, { cwd, windowsHide: true });
+    const child = spawn(cmd, args, { cwd, windowsHide: true, env: sanitizedEnv() });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => {
@@ -527,17 +603,7 @@ async function executeJob(job) {
       ]);
       if (r1.code !== 0) throw new Error(`p1_mesh failed (code=${r1.code})`);
 
-      const p2Args = [
-        path.join(SIM_DIR, 'p2_static_setup.py'),
-        inpMeshPath,
-        '--strain', String(strain),
-      ];
-      if (strain >= 0.10) {
-        p2Args.push('--plastic', '--nlgeom', '--contact', '--contact-stab');
-      }
-      if (strain >= 0.30) {
-        p2Args.push('--explicit', '2.0', '--mass-dt', '2e-7');
-      }
+      const p2Args = buildAbaqusP2Args(SIM_DIR, inpMeshPath, strain, p);
       const r2 = await runSubprocess(job, 'python', p2Args);
       if (r2.code !== 0) throw new Error(`p2_static_setup failed (code=${r2.code})`);
 

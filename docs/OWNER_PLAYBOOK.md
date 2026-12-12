@@ -2,7 +2,7 @@
 
 > 写给**项目负责人本人**（材料工程研二 · 仿生骨支架压缩 + CFD 课题）。
 > 全部数字、路径、口径均核对自本仓库真实文件；相对链接均可点击跳转。
-> 产品版本 **v1.4 里程碑**（`desktop/package.json` 当前包版本 1.3.0）。
+> 产品版本 **v1.5 里程碑 · W1/W2 双机对齐收官**（`desktop/package.json` 当前包版本 1.3.0）。
 
 ---
 
@@ -184,7 +184,7 @@ flowchart TB
 
 | 项 | 说明 | 状态 |
 |---|---|---|
-| **工位机 PBC 合流** | `qi-workstation`（`D:\GITHUB\tpms`）上 11 处 PBC 均质化资产 | **已于 W1 收编入库**（`docs/fea-homog-pbc.md`、`sim/homog/`、`sim/p2_force_balance.py`、`sim/p2_static_setup.py --distortion-control` 等）；工位机工作树仍 `ecb67af` + 11 项，**100% 只读未改** |
+| **工位机 PBC 合流** | `qi-workstation`（`D:\GITHUB\tpms`）上 11 处 PBC 均质化资产 | **已于 W1 收编入库**（`docs/fea-homog-pbc.md`、`sim/homog/`、`sim/p2_force_balance.py`、`sim/p2_static_setup.py --distortion-control` 等）；W2-B 按 stash 备份 + `--ff-only` 双机对齐 `6a39719`，工位机 5 工具链全绿 |
 | Rp0.2 系统性 ~10% 偏移 | 三点同号，归因卡待外裁 | 维持不升档，见 [fea-calibration.md](fea-calibration.md) |
 | 完整 50 门 CI 于 v1.4 终局 | 见本文 §4 与交工报告 | 本地实跑记录在案 |
 

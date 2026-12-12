@@ -1,8 +1,8 @@
 # progress — 当前任务进度
 
-> ## 🔖 新会话开工指引（2026-12-10 W1 工位机 PBC 收编版）
+> ## 🔖 新会话开工指引（2026-12-12 W2-B 双机对齐版）
 >
-> - **仓库态**：M0→M4 + v1.4 P0→P3 + v1.5 R1→R3 + **W1 工位机 PBC/DC 收编** 全程完成；v1.5 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **32/32**、桌面冒烟 **16/16**。**总控手册**：`docs/OWNER_PLAYBOOK.md`。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`。
+> - **仓库态**：M0→M4 + v1.4 P0→P3 + v1.5 R1→R3 + **W1 工位机 PBC/DC 收编** + **W2-A 工具链真机适配/PBC 反哺** + **W2-B 双机对齐** 全程完成；v1.5 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **32/32**、桌面冒烟 **16/16**。**总控手册**：`docs/OWNER_PLAYBOOK.md`。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`。
 >
 > ### 各线终态（五线全绿或自持）
 >
@@ -78,7 +78,8 @@
 >   - **R2 商业质感**：零依赖图标 ICO/PNG；窗口记忆+可见区钳制；拖拽/双击 `.tpmsproj`；NSIS **82.6 MB** + 便携 zip **115.9 MB**；冒烟 **16/16**（含 CLI 打开恢复状态）。
 >   - **R3 门面焕新**：`file-drop` dragenter 修复；README/README_EN/落地页/求职叙事/v1.5 收官记录；50 门终局全量回归。
 >
-> - **12-10 W1 工位机 PBC/DC 收编**（100% 只读 qi-workstation D:/GITHUB/tpms，HEAD 仍 ecb67af + 11 项）：拉入 sim/homog/homog_fans.py、sim/homog/collect_homog.py、sim/p2_force_balance.py、docs/fea-homog-pbc.md、docs/fea-homog-pbc.json；合入零冲突 6 件（sim/p1_mesh.py / sim/p2_energy_audit.py / sim/p2_static_setup.py --distortion-control / docs/fea-calibration.md / agent_memory/bugs.md / agent_memory/context.md）；progress.md 双边保真合并。Gyroid PBC 幂律 0.9057·rho^2.1328、Diamond 0.7137·rho^1.9815；Gyroid 自由侧面 k=1/2/3/infinity 刚度比 74.6%/86.2%/90.1%/100%。
+> - **12-10 W1 工位机 PBC/DC 收编**（100% 只读 qi-workstation D:/GITHUB/tpms，HEAD 仍 ecb67af + 11 项）：拉入 sim/homog/homog_fans.py、sim/homog/collect_homog.py、sim/p2_force_balance.py、docs/fea-homog-pbc.md、docs/fea-homog-pbc.json；合入零冲突 6 件（sim/p1_mesh.py / sim/p2_energy_audit.py / sim/p2_static_setup.py --distortion-control / docs/fea-calibration.md / agent_memory/bugs.md / agent_memory/context.md）；progress.md 双边保真合并。Gyroid PBC 幂律 0.9057·rho^2.1328、Diamond 0.7137·rho^1.9815；Gyroid 自由侧面 k=1/2/3/infinity 刚度比 74.6%/86.2%/90.1%/100%。（对应入库提交 `8187070`）
+> - **12-11~12 W2-A/W2-B 实测收官**（实测数字）：**W2-A 工具链真机适配+PBC 锚点只读反哺**（`f6835c6`；返工 `6a39719`：PBC 密度换算/打包 files/单测路径/探针收口）——5 工具链真机探针收编 `desktop/toolchain-probe.mjs`（工位机实测 Python 3.12.10/Gmsh 4.15.2/ABAQUS 2025/WSL OF13/COMSOL 6.2 全绿），PBC 锚点只读反哺进 `docs/fea-homog-pbc.md`；**W2-B 推送与双机对齐**：宿舍机 `6a39719` push origin（`7f657fa..6a39719`），11 项高价值资产 SHA256 双机对拍 **11/11 逐字节一致**，工位机 `ecb67af → 6a39719`（保护快照 `stash@{0}: backup-pre-w2b-sync-2026-12-12` 永久留存 + `--ff-only` 快进，无 force/reset）；同步后工位机真机复核：探针 5/5 全绿、`scaffold_p2_check` 50/0、`guard_audit` 2/0、`docs_consistency_check` 349/0、工作树 0 脏项；宿舍机双分发包刷新（NSIS 82,592,203 B + 便携 zip 115,993,700 B，均 gitignored）；CI 现势：pages #690 绿，CI#518（`48938951363`）macOS `Deployed-artifact parity` 步秒挂（GNU diff 专属参数 BSD 不认）+ win/linux 50 门在跑——W3-A 收口目标即此。
 
 > ## 详细历史
 >

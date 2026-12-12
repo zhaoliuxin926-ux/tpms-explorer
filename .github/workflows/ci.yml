@@ -102,18 +102,7 @@ jobs:
       # 而下方 48 门测的是 runner 内重建副本——两者此前无强约束：忘 commit 重建产物 = CI 全绿
       # + 线上陈旧。此步在替换前对拍重建产物与 commit 产物（排除 .map），不一致即红。
       - name: Deployed-artifact parity (docs/platform vs rebuilt dist)
-        run: |
-          set +e
-          diff -r -w --strip-trailing-cr -q --exclude='*.map' tpms/tpms-platform/dist docs/platform > /tmp/parity_diff.txt 2>&1
-          code=$?
-          set -e
-          if [ $code -ne 0 ]; then
-            echo '::error::docs/platform 与源码重建产物不一致——Pages 正在部署陈旧产物。'
-            echo '本地修复: cd tpms/tpms-platform && npx vite build && cd ../.. && rm -rf docs/platform && cp -r tpms/tpms-platform/dist docs/platform && find docs/platform -name "*.map" -delete'
-            head -n 30 /tmp/parity_diff.txt
-            exit 1
-          fi
-          echo 'docs/platform 与重建产物一致'
+        run: node tpms/.verify/check_dist_parity.mjs
 
       - name: Deploy docs/platform (CI-local copy)
         run: |

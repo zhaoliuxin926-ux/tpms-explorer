@@ -280,6 +280,73 @@ const ok = (n, cond, info = '') => {
   const cs = await detectComsol();
   ok('probe: detectComsol 单次调用返回 string|null', typeof cs === 'string' || cs === null, String(cs));
 }
+{
+  // ── W3-A: 跨平台产物对拍 + cae-daemon 纯函数 ─────────────
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const { compareDistDirs } = await import(pathToFileURL(path.join(__dirname, 'check_dist_parity.mjs')).href);
+  const { sanitizedEnv, parseWslProbeStdout, buildAbaqusP2Args } =
+    await import(pathToFileURL(path.join(REPO, 'tpms/agent/cae-daemon.mjs')).href);
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'parity-'));
+  try {
+    const distD = path.join(tmp, 'dist');
+    const depD = path.join(tmp, 'dep');
+    mkdirSync(path.join(distD, 'assets'), { recursive: true });
+    mkdirSync(path.join(depD, 'assets'), { recursive: true });
+
+    writeFileSync(path.join(distD, 'index.html'), '<html>\n<body>ok</body>\n</html>\n');
+    writeFileSync(path.join(depD, 'index.html'), '<html>\n<body>ok</body>\n</html>\n');
+    writeFileSync(path.join(distD, 'assets', 'app.js'), 'export const a = 1;\n');
+    writeFileSync(path.join(depD, 'assets', 'app.js'), 'export const a = 1;\n');
+    const same = compareDistDirs(distD, depD);
+    ok('parity: 一致通过', same.ok === true && same.checkedCount === 2 && same.diffs.length === 0);
+
+    writeFileSync(path.join(depD, 'index.html'), '<html>\r\n<body>ok</body>\r\n</html>\r\n');
+    const crlf = compareDistDirs(distD, depD);
+    ok('parity: CRLF vs LF 归一通过', crlf.ok === true && crlf.diffs.length === 0);
+
+    writeFileSync(path.join(distD, 'assets', 'app.js.map'), '{"version":3}\n');
+    writeFileSync(path.join(depD, 'assets', 'app.js.map'), '{"version":9,"different":true}\n');
+    const mapIgnored = compareDistDirs(distD, depD);
+    ok('parity: 忽略 .map 通过', mapIgnored.ok === true && mapIgnored.checkedCount === 2);
+    rmSync(path.join(distD, 'assets', 'app.js.map'));
+    rmSync(path.join(depD, 'assets', 'app.js.map'));
+
+    writeFileSync(path.join(distD, 'extra.css'), 'body{}\n');
+    const missing = compareDistDirs(distD, depD);
+    ok('parity: 缺文件失败', missing.ok === false && missing.diffs.some((d) => d.type === 'missing-in-deployed' && d.file === 'extra.css'));
+    rmSync(path.join(distD, 'extra.css'));
+
+    writeFileSync(path.join(depD, 'assets', 'app.js'), 'export const a = 2;\n');
+    const contentDiff = compareDistDirs(distD, depD);
+    ok('parity: 内容变更失败', contentDiff.ok === false && contentDiff.diffs.some((d) => d.type === 'content' && d.file === 'assets/app.js'));
+    writeFileSync(path.join(depD, 'assets', 'app.js'), 'export const a = 1;\n');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const se = sanitizedEnv({ PATH: 'p', HOME: 'h', KEEP_ME: 'k', OPENAI_API_KEY: 'a', MY_SECRET: 'b', AUTH_TOKEN: 'c', BYO_KEY: 'd' });
+  ok('cae: sanitizedEnv 剥密钥留常规键',
+    se.PATH === 'p' && se.HOME === 'h' && se.KEEP_ME === 'k'
+    && !('OPENAI_API_KEY' in se) && !('MY_SECRET' in se) && !('AUTH_TOKEN' in se) && !('BYO_KEY' in se));
+
+  const wsl = parseWslProbeStdout('OF13_OK\0\nwsl proxy noise');
+  ok('cae: parseWslProbeStdout 含\\0+OF13 无 gmsh 行', wsl.ofReady === true && wsl.gmshWslLine === null);
+
+  const le = buildAbaqusP2Args('sim', 'm.inp', 0.05).join(' ');
+  ok('cae: buildAbaqus LE 仅 --strain', le.includes('--strain 0.05') && !le.includes('--plastic') && !le.includes('--explicit'));
+
+  const std = buildAbaqusP2Args('sim', 'm.inp', 0.15).join(' ');
+  ok('cae: buildAbaqus Standard 组合', std.includes('--plastic') && std.includes('--nlgeom') && std.includes('--contact-stab') && !std.includes('--explicit'));
+
+  const expl = buildAbaqusP2Args('sim', 'm.inp', 0.45).join(' ');
+  ok('cae: buildAbaqus Explicit 5ms+friction 0.3',
+    expl.includes('--friction 0.3') && expl.includes('--explicit 5') && expl.includes('--mass-dt 2e-7') && !expl.includes('--contact-stab'));
+
+  const explDc = buildAbaqusP2Args('sim', 'm.inp', 0.45, { distortionControl: true }).join(' ');
+  ok('cae: buildAbaqus +distortionControl', explDc.includes('--distortion-control') && explDc.includes('--explicit 5'));
+}
 
 console.log(`\nSCAFFOLD-P2-CHECK: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
