@@ -291,7 +291,15 @@ rmSync(stlPath, { force: true });
 {
   const FIT = join(HERE, 'fit-batch.mjs');
   const parseLastJson = (s) => { const d = s ?? ''; const i = d.indexOf('{'); return i < 0 ? null : (() => { try { return JSON.parse(d.slice(i, d.lastIndexOf('}') + 1)); } catch { return null; } })(); };
-  const rm = spawnSync(process.execPath, [FIT, '--mock', '--json'], { encoding: 'utf8', timeout: 120_000 });
+  // --mock 报告隔离到 ROOT 内临时目录（fit-batch --out 有路径穿越守卫，须相对 ROOT 传参），
+  // 防缺省 docs/fit-report.mock.md 被改写成工作树脏项；finally 清理
+  const mockTmp = mkdtempSync(join(ROOT, 'fitbatch-mock-st-'));
+  let rm;
+  try {
+    rm = spawnSync(process.execPath, [FIT, '--mock', '--out', relative(ROOT, join(mockTmp, 'mock-report.md')) || '.', '--json'], { encoding: 'utf8', timeout: 120_000 });
+  } finally {
+    rmSync(mockTmp, { recursive: true, force: true });
+  }
   const jm = parseLastJson(rm.stdout);
   (rm.status === 0 && jm?.good === 6 && Array.isArray(jm.rows))
     ? ok('fit-batch mock 真实内核链路：6 合成曲线经文件路径全成功')

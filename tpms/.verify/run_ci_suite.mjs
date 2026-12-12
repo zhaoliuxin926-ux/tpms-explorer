@@ -71,12 +71,13 @@ function sweepPorts(ports) {
   }
 }
 
-// 最重单门=run_all（18 套件，含 card_smoke 重卡+scale 探针）；默认 60min——run54 实证 runner 高峰期
+// 最重单门=run_all（18 套件，含 card_smoke 重卡+scale 探针）；默认 80min——run54 实证 runner 高峰期
 // 系统性变慢（重门 306-569s 可膨胀至 1200s+）；2026-09-20 card_smoke 入列后 windows 跑者
-// 实测 run_all 超 30min 被误杀（ubuntu/macos <30min 绿），上限放宽至 60min
+// 实测 run_all 超 30min 被误杀（ubuntu/macos <30min 绿），上限曾放宽至 60min；
+// CI #520 Windows 2 核 runner 波动下 run_all 再撞 60min 门超时——默认上调至 80min（4_800_000）
 const STEP_TIMEOUT_MS = (() => {
   const n = Number(process.env.STEP_TIMEOUT_MS);
-  return Number.isFinite(n) && n > 0 ? n : 3_600_000;
+  return Number.isFinite(n) && n > 0 ? n : 4_800_000;
 })();
 
 function runStep(name, script) {

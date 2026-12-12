@@ -39,7 +39,7 @@ permissions:
 jobs:
   test:
     name: ${{ matrix.os }} · 50 gates
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +122,10 @@ jobs:
       # 但步骤 exit 1 实锤）。输出直落文件 + 完整日志进 artifact + 尾部内联展示。
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform
+        # Windows 2 核 runner 上 4 路 Chromium 并发争抢拖慢 run_all（CI #520 撞 60m 门超时）→ 限 2
+        # 非 Windows 传空串：run_ci_suite 的 Number('')||4 落回默认并发 4，保持不变
+        env:
+          CI_JOBS: ${{ runner.os == 'Windows' && '2' || '' }}
         run: |
           set +e
           npm run test:all > "ci_gates_${{ matrix.os }}.log" 2>&1

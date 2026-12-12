@@ -16,7 +16,8 @@
  * 运行：node strut_exit_audit.mjs（仓库根或 .verify/ 下均可；CLI 级用例走 spawn）
  */
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCore } from '../agent/core-loader.mjs';
@@ -168,10 +169,16 @@ const BP = (type, extra = {}) => ({ type, iso: 0, periods: 3, resolution: 48, we
 {
   // E2 mesh（octet）：非流形短边焊接（surface-nets 9b，2026-10-11 S8 解锁批）后
   // 真拓扑水密交付（曾 12 杆结点投影重合 4-共享边全域拒产——焊接根治）
-  const r = spawnSync(process.execPath, [join(ROOT, 'tpms/agent/tpms.mjs'), 'mesh', '--type', 'strutoctet',
-    '--porosity', '70', '--resolution', '48', '--json'], { encoding: 'utf8', timeout: 600_000, cwd: ROOT });
-  check('E2 mesh(octet): 焊接后水密交付（exit0 + watertight True）', r.status === 0 && /"watertight":\s*true/.test(r.stdout || ''),
-    `exit=${r.status} ${(r.stderr || '').slice(0, 90).replace(/\n/g, ' ')}`);
+  // --out 定向 os.tmpdir()（带 pid）并在 finally 清理——防默认名落仓库根成游离 STL
+  const outStl = join(tmpdir(), `tpms-e2-octet-${process.pid}.stl`);
+  try {
+    const r = spawnSync(process.execPath, [join(ROOT, 'tpms/agent/tpms.mjs'), 'mesh', '--type', 'strutoctet',
+      '--porosity', '70', '--resolution', '48', '--out', outStl, '--json'], { encoding: 'utf8', timeout: 600_000, cwd: ROOT });
+    check('E2 mesh(octet): 焊接后水密交付（exit0 + watertight True）', r.status === 0 && /"watertight":\s*true/.test(r.stdout || ''),
+      `exit=${r.status} ${(r.stderr || '').slice(0, 90).replace(/\n/g, ' ')}`);
+  } finally {
+    rmSync(outStl, { force: true });
+  }
 }
 {
   // E3 体素/CAE 出口：MC 解析 iso（跨出口同源）+ 体素化离散收敛带
