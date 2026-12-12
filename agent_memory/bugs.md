@@ -44,11 +44,19 @@
 
 ## 二、开放风险（按日期）
 
+## 2026-12-12 W5 双判别点实跑批发现（结论见 fea-calibration「A1 判别点实跑」「DC 因果验证：p50→50% 对照」）
+
+- **【开放·CI】Windows 50 门套件步仍红，失败门名未确认**：run `48983513030`（`f0f970a`）三平台终态=ubuntu 2028 s / macOS 1825 s success，windows-latest 套件步 3164 s 以退出码 1 结束——**不是超时门限触发**（早于 W4-A 设的 80 min 门限就跑完退出；上一轮 #520 为 4061 s），而是某道门真失败、门名未知。artifact `audit-windows-latest`（48 KB）已上传但取不下来：工位机 `gh auth status` 报 `The token in default is invalid`，`gh run download` / `gh api …/artifacts/<id>/zip` 均 HTTP 401；check-run 注释接口只有 `Process completed with exit code 1`。**教训**：仓库公开，`gh run view/list/api` 匿名也能成功，token 失效此前一直未暴露，只在下载 artifact 时才 401——需要鉴权的操作前先 `gh auth status`。**待用户**：工位机 `gh auth login -h github.com` 后按铁律 `gh run download 48983513030 -n audit-windows-latest -D sim/out/<dir>` 读 `ci_gates_windows*.log` 定门；定门前不得断言是瞬态。
+- **【披露·口径】试样/网格口径对平台应力的影响大于对刚度**：A1（12.57mm/R24 盒）对 T4 p60（8mm/R20 盒）E\* 仅 +3.0%，平台 σ 却 +6.0%（比 T1 律 +2.3%）。平台律 1.64·ρ̄^2.41 的"三点带内"结论限定在 8mm/R20 口径内；12.57mm 口径的平台点不并入标定（A1 为协议对照件）。
+- **【方法·预注册】定性核对项要带数值带**：A-iv"Rp0.2≈5.05"预注册时没写容差，实测 +1.9% 只能按定性核对处理并如实标注；下次预注册的核对项一律写明门槛。
+- **【登记·密实化】p50 至 50% 仍观察不到 εd**：fit-batch 判 not-observed（η 极值仍在末点），σ(50%)=27.5 MPa 已达平台 1.63 倍；p50 定 εd 需跑到 >50%。本例 40–50% 段顶/底反力滞后均值 0.66%、max 1.34%（PASS），未出现 p70 Run B 38–41% 上翘段的惯性滞后（WARN 5.84%）——滞后是否孔隙率相关未验证（未确认）。
+- **【踩坑·工位机】SSH 会话内启动的子进程随会话结束被杀**：`Start-Process`（含 NoNewWindow/隐藏窗口）与 WMI `Win32_Process.Create`（对 powershell.exe 报拒绝访问）都不行；长求解须用计划任务 `schtasks /create /tn <名> /tr "powershell -NoProfile -ExecutionPolicy Bypass -File <脚本>" /sc once /st 23:59 /f` + `schtasks /run`（SSH 会话为提权态可建；任务"只在用户登录时运行"；`Last Result 267009`=运行中，0=正常结束），事后删任务与脚本。另：远程命令行上限 ~8.2k 字符，PowerShell 5.1 调原生程序不保留内嵌双引号（`gh --jq '… "…" …'` 会碎），改用 `ConvertFrom-Json` 或无内嵌引号的 jq 表达式。
+
 ## 2026-12-04 模板反哺批发现（两模板对 tpms 的借用；结论见 docs/fea-homog-pbc.md 与 fea-calibration「T4 EXPL 畸变控制对照」）
 
 - **【开放·方法学】密实化段 EXPL 数据带惯性滞后**：顶/底反力平衡门（压缩模板门 2，`sim/p2_force_balance.py`）在 p70→60% 的 Run B 判 WARN——37.8–41.5% 应变段顶面反力比底面高至瞬时力 9.6%（持续段非尖峰），而 KE/IE 全程 <1.6%。质量缩放 66–118× 下试样加速是根因；顶面反力口径使 εd 偏小（顶面 0.498 / 顶底均值 0.547）。**现行三点标定（≤45%、平台窗 [20,40]）不受影响**（Run A 门 PASS 2.98%）；出"密实化级"数据须加长 T（模板 0.10/s）或降质量缩放，或取顶底均值。T4 EXPL 提取器只取 NSET_TOP 反力（p2_extract_csv.history_curve 对全部顶点 history 求和——若将来加底面 history 输出须先按节点集过滤）。
-- **【开放·因果未分离】DC 通过性与 ALLDC≡0 并存**：畸变控制开启后 p70 通过 42.6%（基线 fatal 点）并跑通 60%，但畸变控制能量全程≈0——它经由稳定时间增量估计起作用（初始质量缩放 5895%→6543%），两条数值轨迹自始不同，"DC 防住了翻转"只有旁证（错误类型相符）没有对照实验。待 p50（基线 45.0% fatal）或 T4 队列新点带 DC 复跑时顺带验证。
-- **【登记】p2 缺省名不含应变**：`--strain` 不进 feats 串，仅应变不同的两份 deck 会同名互覆（本批 60% deck 手工改名 `…EXPL5ms+DC_s60_static.inp` 规避）；与已修的 `_R{n}`/feats 串同族，下次动 p2 时顺手补。
+- **【已验证·2026-12-12 W5：因果仍不可归"触发耗能"】DC 通过性与 ALLDC≡0 并存**：畸变控制开启后 p70 通过 42.6%（基线 fatal 点）并跑通 60%，但畸变控制能量全程≈0——它经由稳定时间增量估计起作用（初始质量缩放 5895%→6543%），两条数值轨迹自始不同，"DC 防住了翻转"只有旁证（错误类型相符）没有对照实验。原待办：p50（基线 45.0% fatal）带 DC 复跑顺带验证。**W5 已做（预注册两分支，落"≈0"分支）**：p50→50% 跨过 45.0% fatal 点跑通，ALLDC/ALLIE max 4.4e-5%（平台窗 3.2e-5%），ε≤35% 曲线逐点差 \|max\| 0.71–0.75%、E\*/Rp0.2/平台差 ≤0.6%，初始质量缩放 6230%→6914%（+11.0%，与 p70 同幅）。结论：两例同向，机制表述维持"时间步/质量缩放路径分岔"；"DC 防住了翻转"可作实用结论，但 C-iii 设想的"触发耗能直接因果证据"未取得。明细 fea-calibration「DC 因果验证：p50→50% 对照」。
+- **【已修·2026-12-12 `f0f970a`】p2 缺省名不含应变**：`--strain` 不进 feats 串，仅应变不同的两份 deck 会同名互覆（本批 60% deck 手工改名 `…EXPL5ms+DC_s60_static.inp` 规避）；与已修的 `_R{n}`/feats 串同族，原计划下次动 p2 时顺手补。已修=Z2：`--strain-tag`（文件名 feats 末尾追加 `+s{pct}`，如 `+s45`、`+DC+s50`）+ `--out` 显式路径；缺省路径 deck 逐字节不变；32 项零依赖离线单测 `sim/test_p2_offline.py`。W5 两份 deck 即用此命名。
 - **【已修·我方工具】FANS 驱动器三坑**（均记在 `sim/homog/homog_fans.py` 注释）：①nproc 须整除 x 向体素数（48³ 用 10 进程 abort rc=134）→ 驱动器自动降档；②体素化阈值平票（对称等价位素差 1ulp 被二分阈值拆票，diamond/gyroid-R32 被 Betti 门拒收）→ 场值量化 1e-12；③pkill -f 自匹配：清理命令里含脚本路径字符串会把 WSL shell 自己杀掉，后半段 rm 未执行（本批靠后续算例自清理兜底）。
 - **【披露】rod 口径≠T4 有限块口径**：FANS 周期求解器做不出"端面 U3 均匀约束"，z 向周期的 rod（自由侧面）比 T4 低 10–14%；带同材料端盖层可把差距收到 ±3–5% 内（粘接压板≈上界侧）。软空洞嵌入的 void_ratio 上限 1e-3（模板合规门）导致 ~2–4% 系统偏差，须 ≥2 个 void_ratio 点线性外推。
 
