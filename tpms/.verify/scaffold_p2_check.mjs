@@ -322,6 +322,15 @@ const ok = (n, cond, info = '') => {
     const contentDiff = compareDistDirs(distD, depD);
     ok('parity: 内容变更失败', contentDiff.ok === false && contentDiff.diffs.some((d) => d.type === 'content' && d.file === 'assets/app.js'));
     writeFileSync(path.join(depD, 'assets', 'app.js'), 'export const a = 1;\n');
+
+    writeFileSync(path.join(distD, 'page.html'), '</script>\n\n');
+    writeFileSync(path.join(depD, 'page.html'), '</script>\r\r\n\r\n');
+    const crArt = compareDistDirs(distD, depD);
+    ok('parity: 孤立 CR 伪影归一通过', crArt.ok === true);
+
+    writeFileSync(path.join(depD, 'page.html'), '</script>\n\n\n');
+    const trueNl = compareDistDirs(distD, depD);
+    ok('parity: 额外真换行仍判失败', trueNl.ok === false && trueNl.diffs.some((d) => d.type === 'content' && d.file === 'page.html'));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

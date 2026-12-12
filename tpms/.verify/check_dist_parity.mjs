@@ -3,7 +3,9 @@
  * 替代 GNU 专属 `diff -r -w --strip-trailing-cr`（macOS runner 秒挂根因）。
  * 对拍 `tpms/tpms-platform/dist`（重建产物）与 `docs/platform`（提交/Pages 产物）：
  *   - 递归收集相对路径（统一 `/`、排序），排除 `*.map`；
- *   - 文本扩展名 `\r\n` → `\n` 归一后比内容；其余按二进制 `Buffer.equals` 比对；
+ *   - 文本扩展名做 EOL 归一后比内容：`\r+\n` → `\n`（覆盖 CRLF 与 Windows Vite HTML
+ *     变换残留的 `\r\r\n` 重 CR 伪影，不引入额外换行），再删除残留孤立 `\r`；
+ *     其余按二进制 `Buffer.equals` 比对；
  *   - 返回 `{ ok, checkedCount, diffs }`，CLI 退出码 0/1。
  * 纯 Node ESM，零第三方依赖。
  */
@@ -47,7 +49,7 @@ function readComparable(absPath) {
   const buf = fs.readFileSync(absPath);
   const ext = path.extname(absPath).toLowerCase();
   if (TEXT_EXTS.has(ext)) {
-    return { text: buf.toString('utf8').replace(/\r\n/g, '\n') };
+    return { text: buf.toString('utf8').replace(/\r+\n/g, '\n').replace(/\r/g, '') };
   }
   return { buf };
 }
