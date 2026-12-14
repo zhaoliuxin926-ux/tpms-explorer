@@ -58,6 +58,7 @@ import { bindCompareLab } from './controllers/compare-controller';
 import { bindReportExport } from './controllers/report-export-controller';
 import './controllers/report-export-controller.css';
 import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } from './controllers/sidebar-controller';
+import { bindTour } from './controllers/tour-controller';
 import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand, formatPbcBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
 import { baseGeo, setBaseGeo, lastImpactStats, setLastImpactStats } from './core/app-context';
@@ -411,6 +412,8 @@ window.addEventListener('load', () => {
   // 5) 初始化纯 UI 层
   initGlossary();
   initOnboard();
+  // 模块 C：60 秒交互式导览——仅 #btn-tour 点击或 ?tour=1 显式拉起，绝不自动弹出
+  bindTour();
   initPresetCard();
   initTipToggle();
   initTheme();
@@ -3903,6 +3906,24 @@ function bindShareAndExport(): void { // 分享链接与 URL
         })();
       });
       void refreshToolchain();
+    } else {
+      // Web 在线版：不隐藏入口（评审看不见能力=死胡同），改为如实标注降级原因并禁用
+      const tcSect = document.getElementById('sect-toolchain');
+      if (tcSect) tcSect.style.display = '';
+      const tcStatus = document.getElementById('toolchain-status');
+      if (tcStatus) tcStatus.textContent = '网页在线版不可用：浏览器沙箱无本机进程权限，工具链探测与 cae-daemon 仅桌面版提供。';
+      const tcNote = document.getElementById('toolchain-note');
+      if (tcNote) {
+        tcNote.textContent = '网页端不受影响、无需本地环境的能力：26 族实时重建、多曲线对比、形态学出图、科研报告卡、'
+          + '水密 STL / 3MF / G-code / VTK / Abaqus INP / OpenFOAM polyMesh / CAE 脚本导出与复现包。'
+          + '需要本机 Python / Gmsh / ABAQUS / OpenFOAM / COMSOL 串联时，请改用桌面版（同一份前端，零改动）。';
+      }
+      for (const id of ['btn-probe-toolchain', 'btn-cae-daemon']) {
+        const btn = document.getElementById(id) as HTMLButtonElement | null;
+        if (!btn) continue;
+        btn.disabled = true;
+        btn.title = '仅桌面版可用：浏览器无本机进程权限';
+      }
     }
   }
 

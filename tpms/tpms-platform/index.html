@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#0891b2">
   <link rel="apple-touch-icon" href="icon-192.png">
-<meta name="description" content="浏览器端三重周期性极小曲面（TPMS）生成式设计平台：26 族曲面（24 TPMS+2 桁架）实时重建、水密 STL/Abaqus/OpenFOAM/G-code 交付、LLM Agent 安全闭环，46 道 CI 门禁三平台矩阵，零安装零后端。">
+<meta name="description" content="浏览器端三重周期性极小曲面（TPMS）生成式设计平台：26 族曲面（24 TPMS+2 桁架）实时重建、水密 STL/Abaqus/OpenFOAM/G-code 交付、LLM Agent 安全闭环，50 道 CI 门禁三平台矩阵，零安装零后端。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%230891b2'/%3E%3Cpath%20d='M7%2022%20C%2012%208%2020%208%2025%2022%20M7%2010%20C%2012%2024%2020%2024%2025%2010'%20stroke='%23fff'%20stroke-width='2.4'%20fill='none'%20stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   /* ═══════════════════════════════════════════════════════════════
@@ -734,6 +734,46 @@
   .ob-btn.ghost:hover{background:#e6e9f0}
   .ob-btn.primary{background:var(--accent-d);color:#fff}
   .ob-btn.primary:hover{background:#155e75}
+  /* ── 60 秒交互式导览（Spotlight Guided Tour）──
+     遮罩与高亮环恒 pointer-events:none（不抢页面交互、不阻断自动化），
+     卡片默认 opacity:0 + pointer-events:none，未启动时零占位。 */
+  .tour-spot{position:fixed;left:0;top:0;width:0;height:0;border-radius:14px;z-index:10006;pointer-events:none;
+    box-shadow:0 0 0 100vmax rgba(8,12,20,.66);border:2.5px solid var(--accent-3);opacity:0;transform:translate(0,0);
+    transition:transform .34s cubic-bezier(.2,.8,.2,1),width .18s ease,height .18s ease,opacity .2s;will-change:transform}
+  .tour-spot.show{opacity:1}
+  .tour-spot.mask-only{border:0}
+  .tour-ring{position:fixed;left:0;top:0;width:0;height:0;border-radius:12px;z-index:10007;pointer-events:none;
+    border:2px dashed var(--accent-3);opacity:0;transform:translate(0,0);
+    transition:transform .34s cubic-bezier(.2,.8,.2,1),width .18s ease,height .18s ease,opacity .2s;will-change:transform}
+  .tour-ring.show{opacity:.95}
+  .tour-card{position:fixed;left:50%;bottom:26px;top:auto;transform:translateX(-50%) translateY(14px);
+    width:min(470px,calc(100vw - 28px));background:var(--panel-solid);color:var(--ink);
+    border:1px solid var(--panel-border);border-radius:16px;box-shadow:0 24px 60px rgba(8,12,20,.38);
+    padding:16px 18px 14px;z-index:10008;opacity:0;pointer-events:none;
+    transition:opacity .22s,transform .22s,bottom .2s,top .2s}
+  .tour-card.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+  .tour-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+  .tour-step{font-size:.64rem;font-weight:800;letter-spacing:1px;color:var(--accent-d);text-transform:uppercase}
+  :root[data-theme="dark"] .tour-step{color:var(--accent-3)}
+  .tour-dots{display:flex;gap:5px;margin-left:auto}
+  .tour-dots i{width:6px;height:6px;border-radius:50%;background:rgba(148,163,184,.55);transition:all .2s}
+  .tour-dots i.on{background:var(--accent);width:18px;border-radius:999px}
+  .tour-title{font-size:1rem;font-weight:700;margin-bottom:6px;line-height:1.35}
+  .tour-body{font-size:.85rem;line-height:1.62;color:var(--ink-2);margin-bottom:12px}
+  .tour-body b{color:var(--ink);font-weight:600}
+  .tour-tag{display:inline-block;margin-right:6px;padding:1px 7px;border-radius:999px;font-size:.62rem;font-weight:700;
+    vertical-align:2px;color:var(--accent-d);background:var(--accent-soft);border:1px solid rgba(8,145,178,.28)}
+  :root[data-theme="dark"] .tour-tag{color:var(--accent-3);border-color:rgba(56,189,248,.3)}
+  .tour-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tour-count{margin-left:auto;font-size:.68rem;font-weight:700;color:var(--ink-3);font-variant-numeric:tabular-nums}
+  .tour-btn{appearance:none;border:none;cursor:pointer;font-size:.8rem;font-weight:600;border-radius:9px;padding:8px 14px;transition:all .15s}
+  .tour-btn.ghost{background:var(--panel-2);color:var(--ink-2)}
+  .tour-btn.ghost:hover{background:var(--accent-soft);color:var(--accent-d)}
+  .tour-btn.primary{background:var(--accent-d);color:#fff}
+  .tour-btn.primary:hover{background:#155e75}
+  @media(max-width:560px){
+    .tour-card{bottom:12px;padding:13px}
+  }
   @media(max-width:560px){
     .ob-card{bottom:14px;padding:16px}
     .topbar .onboard-btn{padding:7px 9px}
@@ -1208,6 +1248,10 @@ window.addEventListener('error', function(e) {
       <button class="onboard-btn" id="btn-report" title="预览当前设计科研卡片并导出 HTML / PNG">
         <svg class="ob-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h5"/></svg>
         <span>科研报告</span>
+      </button>
+      <button class="onboard-btn" id="btn-tour" title="60 秒交互式导览：3D 重建 / 场景向导 / 多构型对比 / T4 实测验真 / 报告与导出（Esc 退出）">
+        <svg class="ob-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16 8 13.6 13.6 8 16 10.4 10.4"/></svg>
+        <span>60 秒导览</span>
       </button>
       <button class="onboard-btn" id="btn-onboard" title="重新打开新手引导">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -2119,6 +2163,10 @@ window.addEventListener('error', function(e) {
 
 <div class="ob-spot" id="ob-spot"></div>
 <div class="ob-card" id="ob-card"></div>
+<!-- 60 秒交互式导览（模块 C）：仅在 #btn-tour / ?tour=1 时显示，默认全零尺寸且不拦截指针 -->
+<div class="tour-spot" id="tour-spot" aria-hidden="true"></div>
+<div class="tour-ring" id="tour-ring" aria-hidden="true"></div>
+<div class="tour-card" id="tour-card" role="dialog" aria-label="60 秒交互式导览"></div>
 <div id="sweep-overlay" class="sweep-overlay" style="display:none">
   <div class="sweep-card">
     <div class="sweep-title">参数扫描</div>

@@ -293,6 +293,11 @@ function bindMorphoExport(_m: MorphoWithHists): void {
 
 // ── 骨支架仿真工作台 ───────────────────────────────────
 
+/** Web 在线版的桌面专属能力说明（入口不隐藏，避免"点开才发现死胡同"） */
+const WEB_DESKTOP_ONLY_HINT =
+  '仅桌面版可用：需调用本机 Python / Gmsh / ABAQUS 并向工程目录写盘，浏览器沙箱无本地进程权限。'
+  + '网页端完全可用的能力：多曲线对比、形态学直方图出图、科研报告卡、水密 STL / 3MF / CAE 脚本导出。';
+
 export interface ScaffoldDeps {
   getSpecimenMm(s: AppState): number;
 }
@@ -314,7 +319,8 @@ async function generateScaffoldCase(s: AppState): Promise<void> {
     showItemInFolder(p: string): Promise<void>;
   } }).tpmsDesktop;
   if (!isDesktop() || !d?.exportScaffoldCase) {
-    flashToast('算例包导出仅桌面版可用');
+    logScaffold('ℹ 生成 FEA/CFD 算例包：' + WEB_DESKTOP_ONLY_HINT);
+    flashToast('「生成 FEA/CFD 算例包」' + WEB_DESKTOP_ONLY_HINT);
     return;
   }
   // R1：梯度/混合透传；不支持组合 fail-closed（绝不静默均匀化）
@@ -360,7 +366,8 @@ async function runGeomCheck(): Promise<void> {
     };
   }).tpmsDesktop;
   if (!isDesktop() || !d?.runGeomCheck) {
-    flashToast('Gmsh 质检仅桌面版可用');
+    logScaffold('ℹ Gmsh 网格质检：' + WEB_DESKTOP_ONLY_HINT);
+    flashToast('「Gmsh 网格质检」' + WEB_DESKTOP_ONLY_HINT);
     return;
   }
   // 仅允许刚生成的 / 安全根内的 stl：用默认名定位
@@ -458,7 +465,22 @@ export function bindScaffoldSim(): void {
   const panel = document.getElementById('panel-scaffold-sim');
   if (panel) panel.style.display = '';
   const desktopActions = document.getElementById('scaffold-desktop-actions');
-  if (desktopActions) desktopActions.style.display = isDesktop() ? '' : 'none';
+  if (desktopActions) {
+    // Web 在线版也保留入口：点击给出清晰降级说明（不隐藏、不制造"看起来坏了"的静默失败）
+    desktopActions.style.display = '';
+    if (!isDesktop() && !document.getElementById('scaffold-desktop-note')) {
+      const note = document.createElement('div');
+      note.className = 'field-note';
+      note.id = 'scaffold-desktop-note';
+      note.style.marginTop = '5px';
+      note.textContent = '↑ 两项为桌面版专属：' + WEB_DESKTOP_ONLY_HINT;
+      desktopActions.insertAdjacentElement('afterend', note);
+      for (const id of ['btn-scaffold-case', 'btn-scaffold-geom']) {
+        const btn = document.getElementById(id);
+        if (btn) btn.setAttribute('title', '桌面版专属：' + WEB_DESKTOP_ONLY_HINT);
+      }
+    }
+  }
   document.getElementById('btn-scaffold-case')?.addEventListener('click', () => {
     void generateScaffoldCase(getState());
   });
