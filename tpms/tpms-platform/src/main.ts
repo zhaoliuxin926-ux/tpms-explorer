@@ -54,6 +54,7 @@ import { BoundingBoxAnnotation } from './measure/bounding-box-annotation';
 import { CaliperTool } from './measure/caliper';
 import { exportSliceSVG } from './measure/svg-slice-exporter';
 import { bindWizard, bindTierChrome } from './controllers/wizard-controller';
+import { bindCompareLab } from './controllers/compare-controller';
 import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } from './controllers/sidebar-controller';
 import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand, formatPbcBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
@@ -547,6 +548,29 @@ bindWizard({
     }
   },
   flashToast,
+});
+bindCompareLab({
+  applyState: (state) => {
+    const rebuilt = awaitNextRebuild();
+    setState(state);
+    const current = getState();
+    syncUI(current);
+    updateBadges(current.type, current.model, current.material, current.structureMode);
+    updateStructureDesc(current.structureMode);
+    scheduleRebuild(false);
+    return rebuilt;
+  },
+  captureThumbnail: () => {
+    ctx.composer.render();
+    const source = ctx.renderer.domElement;
+    const thumbnail = document.createElement('canvas');
+    thumbnail.width = 480;
+    thumbnail.height = Math.round(480 * source.height / source.width);
+    const context = thumbnail.getContext('2d');
+    if (!context) throw new Error('缩略图 Canvas 2D 不可用');
+    context.drawImage(source, 0, 0, thumbnail.width, thumbnail.height);
+    return thumbnail.toDataURL('image/png');
+  },
 });
 bindTierChrome();
 registerSimController({
@@ -3938,8 +3962,8 @@ document.getElementById('btn-export')?.addEventListener('click', (e) => {
   document.getElementById('btn-sweep')?.addEventListener('click', runSweep);
   document.getElementById('sweep-cancel')?.addEventListener('click', () => { abortSweep(); });
 
-  // 对比视图
-  document.getElementById('btn-compare')?.addEventListener('click', toggleCompare);
+  // 原有 A/B 截图对比视图（多构型 Comparison Lab 使用顶栏 btn-compare）
+  document.getElementById('btn-compare-legacy')?.addEventListener('click', toggleCompare);
   document.getElementById('compare-close')?.addEventListener('click', () => {
     compareVisible = false;
     document.getElementById('compare-panel')!.style.display = 'none';
