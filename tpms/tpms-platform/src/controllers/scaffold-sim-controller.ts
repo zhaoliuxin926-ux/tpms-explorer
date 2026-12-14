@@ -12,6 +12,7 @@ import {
   isDesktop, exportFile, showItemInFolder,
 } from '../platform/runtime-adapter';
 import { serializeCliAdvancedFlags, scaffoldNameSuffix } from '../core/cli-flags';
+import { T4_MULTI_CURVE_FILES } from '../core/t4-demo-curves';
 
 // ── 纯函数（可单测）────────────────────────────────────
 
@@ -204,6 +205,10 @@ export interface GeomCheckResult {
 
 let lastMorpho: MorphoWithHists | null = null;
 
+export function getLastMorpho(): MorphoWithHists | null {
+  return lastMorpho;
+}
+
 export function renderMorphoFromVoxels(
   binary: Uint8Array,
   R: number,
@@ -383,17 +388,14 @@ function bindMultiCurveCompare(): void {
   const table = document.getElementById('scaffold-cmp-table');
   let lastRows: CurveCompareRow[] = [];
 
-  const handleFiles = async (files: FileList | null): Promise<void> => {
-    if (!files || !files.length) return;
-    const list: Array<{ name: string; text: string }> = [];
-    for (const f of Array.from(files).slice(0, 6)) {
-      list.push({ name: f.name, text: await f.text() });
-    }
+  const renderCurveFiles = (list: Array<{ name: string; text: string }>): void => {
     const res = parseMultiCurves(list);
     for (const e of res.errors) logScaffold(`CSV 拒收 ${e.name}: ${e.error}`);
     lastRows = res.ok;
     if (chart) {
       chart.innerHTML = res.ok.length ? renderCompareSvg(res.ok) : '<div class="field-note">无有效曲线</div>';
+      const svg = chart.querySelector('svg');
+      if (svg) { svg.style.width = '100%'; svg.style.height = 'auto'; }
     }
     if (table) {
       if (!res.ok.length) { table.innerHTML = ''; return; }
@@ -408,7 +410,20 @@ function bindMultiCurveCompare(): void {
     logScaffold(`已加载 ${res.ok.length} 条曲线（拒收 ${res.errors.length}）`);
   };
 
+  const handleFiles = async (files: FileList | null): Promise<void> => {
+    if (!files || !files.length) return;
+    const list: Array<{ name: string; text: string }> = [];
+    for (const f of Array.from(files).slice(0, 6)) {
+      list.push({ name: f.name, text: await f.text() });
+    }
+    renderCurveFiles(list);
+  };
+
   input?.addEventListener('change', () => { void handleFiles(input.files); });
+  document.getElementById('btn-scaffold-t4-demo')?.addEventListener('click', () => {
+    renderCurveFiles(T4_MULTI_CURVE_FILES);
+    logScaffold('内置样本来源：sim/csv_archive/gyroid_k2_R20_p50/p60/p70_EXPL45_curve.csv；完整归档曲线（194–201 点），ε=u/8mm，σ=F/64mm²。');
+  });
   document.getElementById('btn-scaffold-cmp-png')?.addEventListener('click', () => {
     const svg = chart?.querySelector('svg');
     if (!svg) { flashToast('请先加载曲线'); return; }
@@ -441,7 +456,9 @@ function bindMultiCurveCompare(): void {
 
 export function bindScaffoldSim(): void {
   const panel = document.getElementById('panel-scaffold-sim');
-  if (panel) panel.style.display = isDesktop() ? '' : 'none';
+  if (panel) panel.style.display = '';
+  const desktopActions = document.getElementById('scaffold-desktop-actions');
+  if (desktopActions) desktopActions.style.display = isDesktop() ? '' : 'none';
   document.getElementById('btn-scaffold-case')?.addEventListener('click', () => {
     void generateScaffoldCase(getState());
   });

@@ -1205,6 +1205,10 @@ window.addEventListener('error', function(e) {
       </div>
     </a>
     <div class="spacer"></div>
+      <button class="onboard-btn" id="btn-report" title="预览当前设计科研卡片并导出 HTML / PNG">
+        <svg class="ob-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h5"/></svg>
+        <span>科研报告</span>
+      </button>
       <button class="onboard-btn" id="btn-onboard" title="重新打开新手引导">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         新手引导
@@ -1671,6 +1675,12 @@ window.addEventListener('error', function(e) {
         <div class="field">
           <div class="field-note">万能试验机 CSV/TSV（两列：应变-应力，或位移(mm)-载荷(N)）→ ISO 13314 标定：准弹性模量 / Rp0.2 / 平台应力 / 密实化应变 / 比吸能，Toe 虚拟原点自动补偿，并与当前模型 Gibson-Ashby 预测实时对标。</div>
           <input type="file" id="expfit-file" accept=".csv,.txt,.tsv" style="width:100%;font-size:.68rem;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
+          <div class="field-note" style="margin-top:6px">一键体验 ABAQUS T4 实测样本：gyroid k2 · 完整归档曲线（194–201 点） · H0=8mm · A0=64mm²：</div>
+          <div class="opt-row" style="grid-template-columns:repeat(3,1fr);gap:5px;margin-top:4px" aria-label="内置 ABAQUS T4 实测样本">
+            <button type="button" class="opt" data-t4-demo="p70" title="载入归档 p70 位移-载荷曲线并执行 ISO 13314 反演">p70</button>
+            <button type="button" class="opt" data-t4-demo="p60" title="载入归档 p60 位移-载荷曲线并执行 ISO 13314 反演">p60</button>
+            <button type="button" class="opt" data-t4-demo="p50" title="载入归档 p50 位移-载荷曲线并执行 ISO 13314 反演">p50</button>
+          </div>
           <div class="opt-row two" style="gap:6px;margin-top:4px">
             <label style="font-size:.7rem">L0 mm<input aria-label="试验反演标距 L0 mm" id="expfit-l0" type="number" value="12" min="1" step="0.5" style="width:100%"></label>
             <label style="font-size:.7rem">A0 mm²<input aria-label="试验反演试样截面积 A0 mm²" id="expfit-area" type="number" value="100" min="1" step="1" style="width:100%"></label>
@@ -2029,25 +2039,27 @@ window.addEventListener('error', function(e) {
         </div>
       </details>
 
-      <!-- 骨支架仿真工作台（P2，桌面版；非 .sect，不计入 ui_jump 31 门） -->
+      <!-- 骨支架仿真工作台：曲线对比浏览器可用；本机 FEA/CFD 与 Gmsh 仅桌面版。非 .sect。 -->
       <details class="toolchain-panel" id="panel-scaffold-sim" style="display:none">
-        <summary class="sect-h">骨支架仿真工作台（桌面版）</summary>
+        <summary class="sect-h">骨支架仿真工作台</summary>
         <div class="field">
-          <div class="field-note">仿生骨支架科研闭环：一键 FEA/CFD 算例包 · 本机 Gmsh 质检 · 多组压缩曲线对比。</div>
-          <div class="opt-row" style="grid-template-columns:1fr 1fr;gap:6px">
+          <div class="field-note">仿生骨支架科研闭环：多组压缩曲线对比（浏览器可用）· FEA/CFD 算例包与本机 Gmsh 质检（桌面版）。</div>
+          <div class="opt-row" id="scaffold-desktop-actions" style="grid-template-columns:1fr 1fr;gap:6px">
             <button class="opt" id="btn-scaffold-case">生成 FEA/CFD 算例包</button>
             <button class="opt" id="btn-scaffold-geom">Gmsh 网格质检</button>
           </div>
           <div class="opt-row" style="grid-template-columns:1fr;gap:6px;margin-top:6px">
             <input type="file" id="scaffold-csv-input" accept=".csv,.txt" multiple aria-label="压缩曲线 CSV（可多选）" style="width:100%">
           </div>
+          <button type="button" class="opt" id="btn-scaffold-t4-demo" style="width:100%;justify-content:center;margin-top:6px">一键加载 T4 三点实测曲线（p50/p60/p70）</button>
+          <div class="field-note" style="margin-top:4px">ABAQUS/Explicit 完整归档曲线（194–201 点）；H0=8mm、A0=64mm²，直接复用现有 ISO 13314 多曲线解析与绘图。</div>
           <div class="opt-row" style="grid-template-columns:1fr 1fr;gap:6px;margin-top:6px">
             <button class="opt" id="btn-scaffold-cmp-png">导出对比图 PNG</button>
             <button class="opt" id="btn-scaffold-cmp-md">导出汇总表 MD</button>
           </div>
           <div class="field-note" id="scaffold-sim-log" style="display:none;white-space:pre-line;max-height:180px;overflow:auto"></div>
-          <div id="scaffold-cmp-chart" style="margin-top:8px"></div>
-          <div id="scaffold-cmp-table" style="margin-top:6px"></div>
+          <div id="scaffold-cmp-chart" style="margin-top:8px;overflow-x:auto"></div>
+          <div id="scaffold-cmp-table" style="margin-top:6px;overflow-x:auto"></div>
         </div>
       </details>
 
@@ -2253,5 +2265,16 @@ window.addEventListener('error', function(e) {
     </div>
   </div>
   </main>
+<div class="report-modal" id="report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" aria-hidden="true" hidden>
+  <section class="report-modal-shell">
+    <header class="report-modal-bar">
+      <div class="report-modal-title"><strong id="report-modal-title">科研设计报告卡</strong><span>当前设计实时快照 · 当前视角 · 单源标定参考 · 可复现参数</span></div>
+      <button type="button" class="report-modal-action primary" id="btn-report-html">导出可打印 HTML 报告</button>
+      <button type="button" class="report-modal-action" id="btn-report-png">下载科研摘要图 PNG</button>
+      <button type="button" class="report-modal-close" id="btn-report-close" aria-label="关闭科研报告">×</button>
+    </header>
+    <div class="report-preview" id="report-preview"></div>
+  </section>
+</div>
 </body>
 </html>

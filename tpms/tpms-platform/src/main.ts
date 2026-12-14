@@ -55,6 +55,8 @@ import { CaliperTool } from './measure/caliper';
 import { exportSliceSVG } from './measure/svg-slice-exporter';
 import { bindWizard, bindTierChrome } from './controllers/wizard-controller';
 import { bindCompareLab } from './controllers/compare-controller';
+import { bindReportExport } from './controllers/report-export-controller';
+import './controllers/report-export-controller.css';
 import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } from './controllers/sidebar-controller';
 import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand, formatPbcBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
@@ -69,9 +71,10 @@ import {
   onDesktopNavigate, onDesktopMenuSave, onDesktopProjectLoaded, markCleanAfterLoad,
   probeLocalToolchain, getCaeDaemonBaseUrl, startCaeDaemon, stopCaeDaemon,
 } from './platform/runtime-adapter';
-import { morphoFromVoxels, bindScaffoldSim } from './controllers/scaffold-sim-controller';
+import { morphoFromVoxels, bindScaffoldSim, getLastMorpho } from './controllers/scaffold-sim-controller';
 import { bindFileDrop } from './ui/file-drop';
 import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
+import { T4_DEMO_CURVES, T4_SPECIMEN } from './core/t4-demo-curves';
 import {
   updateFormulaDisplay,
   updateTips,
@@ -572,6 +575,37 @@ bindCompareLab({
     return thumbnail.toDataURL('image/png');
   },
 });
+bindReportExport({
+  getState,
+  getMetrics: () => lastPhysicsMetrics,
+  getMeasuredPorosity: () => baseGeo ? lastPorosityEstimate * 100 : null,
+  getMorphology: () => {
+    if (taskFlow.mfgSig !== geometryStateKey(getState())) return null;
+    const m = getLastMorpho();
+    return m ? {
+      poreP10Um: m.poreDist.p10Mm * 1000,
+      poreP50Um: m.poreDist.p50Mm * 1000,
+      poreP90Um: m.poreDist.p90Mm * 1000,
+      wallP10Um: m.wallDist.p10Mm * 1000,
+      wallP50Um: m.wallDist.p50Mm * 1000,
+      wallP90Um: m.wallDist.p90Mm * 1000,
+    } : null;
+  },
+  captureScreenshot: () => {
+    ctx.composer.render();
+    const source = ctx.renderer.domElement;
+    const output = document.createElement('canvas');
+    output.width = Math.max(1600, source.width);
+    output.height = Math.round(output.width * source.height / source.width);
+    const context = output.getContext('2d');
+    if (!context) throw new Error('报告截图 Canvas 2D 不可用');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source, 0, 0, output.width, output.height);
+    return output.toDataURL('image/png');
+  },
+  buildShareURL,
+});
 bindTierChrome();
 registerSimController({
   requestRender,
@@ -837,6 +871,23 @@ function bindExperimentalFit(): void {
     ev.preventDefault();
     const f = ev.dataTransfer?.files?.[0];
     if (f) readFile(f);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-t4-demo]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const curve = T4_DEMO_CURVES.find((item) => item.id === button.dataset.t4Demo);
+      if (!curve) return;
+      const df = document.getElementById('expfit-df') as HTMLInputElement | null;
+      const l0 = document.getElementById('expfit-l0') as HTMLInputElement | null;
+      const a0 = document.getElementById('expfit-area') as HTMLInputElement | null;
+      if (df) df.checked = true;
+      if (l0) l0.value = String(T4_SPECIMEN.lengthMm);
+      if (a0) a0.value = String(T4_SPECIMEN.areaMm2);
+      fileInput.value = '';
+      document.querySelectorAll('[data-t4-demo]').forEach((item) => item.classList.remove('active'));
+      button.classList.add('active');
+      button.disabled = true;
+      void run(curve.displacementForceCsv).finally(() => { button.disabled = false; });
+    });
   });
 }
 bindExperimentalFit();
