@@ -1,58 +1,125 @@
 /**
- * gen_contest_video.mjs —— TPMS Explorer v1.6 参赛版 16:9 演示视频 · 录屏主脚本
+ * gen_contest_video.mjs —— TPMS Explorer v1.6 参赛版 16:9 演示视频 · 录屏主脚本（v2 台本驱动）
  *
- * 6 幕编排 · 约 2分30秒 · 1600×900 · 30fps
+ * 架构（与 v1 的本质区别）：
+ *   1. 先跑 edge-tts 生成 12 句短旁白，拿到每句精确时长 d_i；
+ *      每个画面步骤 step 的目标时长 s_i = d_i * 1.28 + 0.4，
+ *      使旁白覆盖该步 ~75–80% 时长、任意两句间静音 ≤ 4s。
+ *   2. 有头真机 GPU 渲染（headless:false，去掉 SwiftShader），
+ *      rec_zero = Date.now() 紧挨 ctx.newPage() —— 与 webm 零点同源，杜绝计时漂移。
+ *   3. 12 个 step 各执行一段 UI 操作后等待至 s_i 结束；
+ *      全部 marks/steps 相对 rec_zero，写入 scene_times.json 供合成脚本精确对位。
+ *
  * 产出：sim/out/contest_video/
- *   raw.webm                —— Playwright 原始录屏
- *   scene_times.json        —— 各幕精确时间戳（秒）
- *   shot_1_tour.png         —— 幕 1 高清图
- *   shot_2_compare.png      —— 幕 3 高清图
- *   shot_3_t4_fit.png       —— 幕 4 高清图
- *   shot_4_report.png       —— 幕 5 高清图
+ *   page@<hash>.webm / scene_times.json / tts_segs/line_XX.mp3 / line_durations.json
+ *   shot_1_tour.png / shot_2_compare.png / shot_3_t4_fit.png / shot_4_report.png
  *
- * 配套合成脚本：compose_contest_video.mjs（edge-tts + FFmpeg）
  * 运行：node tpms/.verify/gen_contest_video.mjs
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
 const OUT = path.resolve(REPO, 'sim/out/contest_video');
-mkdirSync(OUT, { recursive: true });
+const TTS_DIR = path.join(OUT, 'tts_segs');
+mkdirSync(TTS_DIR, { recursive: true });
 
 const PORT = 8132;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const FFMPEG = 'D:/Program Files (x86)/ACLOS/Cross/recorder-release/ffmpeg.exe';
+const FFPROBE = FFMPEG.replace('ffmpeg.exe', 'ffprobe.exe');
+const PYTHON = 'python';
+const VOICE = 'zh-CN-YunxiNeural';
+const SPEECH_RATE = '-3%';
 
-// ── 1. 启动静态服务 ──────────────────────────────────────────────
-console.log('[1/7] 启动静态服务 127.0.0.1:' + PORT);
+// ── 12 句台本：口播纯中文自然发音，字幕可保留英文术语美观显示 ──────────
+// sceneId: 1 导览 / 2 拓扑+向导 / 3 对比台 / 4 T4验真 / 5 报告卡 / 6 收尾
+const LINES = [
+  { sceneId: 1, speak: '三周期极小曲面探索器，一点六版本，面向骨科多孔支架的仿生设计平台，让结构设计与力学验证在同一块屏幕完成。',
+    caption: 'TPMS Explorer v1.6 · 骨科多孔支架仿生设计平台' },
+  { sceneId: 1, speak: '六十秒交互式导览已经展开，跟随高亮提示，从三维构型一路走到候选比选、实测验真与报告交付。',
+    caption: '60 秒交互式导览 · 构型 → 比选 → 验真 → 交付' },
+  { sceneId: 2, speak: '二十六族极小曲面与桁架拓扑实时重建，金刚石族与桁架族随心切换，拖动孔隙率滑块，网格即刻在后台线程刷新。',
+    caption: '26 族拓扑实时重建 · Diamond / Octet 切换 · 孔隙率联动' },
+  { sceneId: 2, speak: '打开场景向导，选择骨科多孔支架，填好目标指标后，自动跑出帕累托前三候选，一键回填主视口继续编辑。',
+    caption: '场景向导 · 骨科多孔支架 · Top-3 Pareto 推荐回填' },
+  { sceneId: 3, speak: '多构型同屏对比工作台，一键载入三族经典构型对照，三组快照卡片同屏呈现，参数差异尽收眼底。',
+    caption: '多构型对比 · 一键加载经典 3 族对照' },
+  { sceneId: 3, speak: '五维雷达图覆盖等效模量、屈服强度、渗透率、比表面积与孔隙率，性能矩阵自动标出每行最优。',
+    caption: '五维雷达图 + 性能矩阵自动标优' },
+  { sceneId: 4, speak: '内置实测归档样本已经就绪，点一下 p 六零，完整位移载荷曲线即刻载入，标距与截面积同步自动填入。',
+    caption: '内置 ABAQUS T4 样本 · 点选 p60 · L0 / A0 自动填入' },
+  { sceneId: 4, speak: '等效模量、屈服强度与平台应力实时拟合，再一键载入三组孔隙率实测曲线，同屏对照标定邻域。',
+    caption: 'E* / Rp0.2 / σpl 实时拟合 · p50 / p60 / p70 三曲线对照' },
+  { sceneId: 5, speak: '点击顶栏科研报告，一键生成科研设计报告卡，三维高清截图与完整参数表自动汇总成页。',
+    caption: '科研设计报告卡 · 3D 截图 + 参数表自动汇总' },
+  { sceneId: 5, speak: '标定参考带、三百到八百微米骨长入参考带与诚实边界注记全部内置，结果可复现、可导出。',
+    caption: 'T4 标定参考带 · 300–800 μm 骨长入参考带 · 诚实边界注记' },
+  { sceneId: 6, speak: '从构型到交付，全链路在浏览器本地完成，无需安装任何软件，也无需任何后端服务。',
+    caption: '全链路浏览器本地完成 · 零安装 · 零后端' },
+  { sceneId: 6, speak: '三周期极小曲面探索器，一点六版本，开源免费，欢迎体验，期待你的使用与反馈。',
+    caption: 'TPMS Explorer v1.6 · 开源免费 · 欢迎体验' },
+];
+
+// ── 1. 先生成全部旁白，拿精确时长 ─────────────────────────────────
+console.log('[1/6] edge-tts 生成 12 句旁白');
+function probeDur(p) {
+  const r = spawnSync(FFPROBE, [
+    '-v', 'error', '-show_entries', 'format=duration',
+    '-of', 'default=noprint_wrappers=1:nokey=1', p,
+  ], { encoding: 'utf8', timeout: 15000 });
+  return parseFloat(r.stdout.trim()) || 0;
+}
+function runTTS(text, outPath) {
+  const py = [
+    'import asyncio, edge_tts',
+    'async def run():',
+    `    t = edge_tts.Communicate(text=${JSON.stringify(text)}, voice="${VOICE}", rate="${SPEECH_RATE}")`,
+    `    await t.save("${outPath.replace(/\\/g, '/')}")`,
+    'asyncio.run(run())',
+  ].join('\n');
+  const r = spawnSync(PYTHON, ['-c', py], { encoding: 'utf8', timeout: 120000 });
+  return r.status === 0 && existsSync(outPath);
+}
+
+const lineDur = [];
+for (let i = 0; i < LINES.length; i++) {
+  const p = path.join(TTS_DIR, `line_${String(i + 1).padStart(2, '0')}.mp3`);
+  const ok = runTTS(LINES[i].speak, p);
+  let d = ok ? probeDur(p) : 0;
+  if (!ok || d < 1) {
+    console.warn(`  第 ${i + 1} 句 TTS 失败，用 8s 静音占位`);
+    spawnSync(FFMPEG, ['-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=8', p],
+      { encoding: 'utf8', timeout: 30000 });
+    d = 8;
+  }
+  lineDur.push(d);
+  console.log(`  句 ${String(i + 1).padStart(2, '0')} : ${d.toFixed(2)}s`);
+}
+writeFileSync(path.join(OUT, 'line_durations.json'), JSON.stringify(lineDur, null, 2));
+
+// 每步目标时长：旁白覆盖 ~75–80%，句间静音 = 0.28*d + 0.4 ≤ 4s
+const stepDur = lineDur.map((d) => +(d * 1.28 + 0.4).toFixed(2));
+const totalPlanned = stepDur.reduce((a, b) => a + b, 0);
+console.log(`  预计成片 ~${totalPlanned.toFixed(1)}s（目标 130–170s）`);
+
+// ── 2. 启动静态服务 + 有头 GPU 浏览器 ─────────────────────────────
+console.log('[2/6] 启动静态服务与有头 Chrome（真机 GPU）');
 const server = spawn(process.execPath, [
-  path.join(HERE, 'static-server.mjs'),
-  String(PORT),
-  path.join(REPO, 'docs/platform'),
+  path.join(HERE, 'static-server.mjs'), String(PORT), path.join(REPO, 'docs/platform'),
 ], { detached: true, stdio: 'ignore' });
 await new Promise((r) => setTimeout(r, 1200));
 
-// ── 2. 启动浏览器 ────────────────────────────────────────────────
-console.log('[2/7] 启动 Playwright Chromium（SwiftShader · 1600×900）');
 const browser = await chromium.launch({
   channel: 'chrome',
   executablePath: CHROME,
-  headless: true,
-  args: [
-    '--use-gl=swiftshader',
-    '--enable-webgl',
-    '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader',
-    '--no-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-gpu-compositing',
-  ],
+  headless: false, // 真机 GPU，保证 3D 流畅
+  args: ['--window-position=0,0', '--force-device-scale-factor=1'],
 });
 const ctx = await browser.newContext({
   viewport: { width: 1600, height: 900 },
@@ -60,349 +127,212 @@ const ctx = await browser.newContext({
   recordVideo: { dir: OUT, size: { width: 1600, height: 900 } },
 });
 const page = await ctx.newPage();
+const rec_zero = Date.now(); // webm 计时零点：与 newPage 严格同一时刻
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const marks = [];
-const sceneTimes = {};
-const mark = (name) => {
-  const now = Date.now();
-  if (marks.length === 0) marks.push({ name, t: now });
-  else {
-    const last = marks[marks.length - 1];
-    sceneTimes[name] = +((now - marks[0].t) / 1000).toFixed(2);
-    marks.push({ name, t: now });
-  }
-  console.log(`  ⏱  ${name.padEnd(22)} @ ${sceneTimes[name]?.toFixed(2) ?? '---'}s`);
-};
-
+const nowT = () => +((Date.now() - rec_zero) / 1000).toFixed(3);
+const steps = [];
 let videoPath = null;
-try {
-  // ── 3. 打开页面（带 ?tour=1 触发自动导览）────────────────────
-  console.log('[3/7] 打开 http://localhost:' + PORT + '/?tour=1');
-  await page.goto(`http://localhost:${PORT}/?tour=1`, {
-    waitUntil: 'domcontentloaded',
-    timeout: 60000,
-  });
 
-  // 等待 3D 模型真正渲染（等 WebGL canvas 就绪 + 文本里出现网格计数）
+async function runStep(idx, action) {
+  const L = LINES[idx];
+  const target = stepDur[idx];
+  const start = nowT();
+  console.log(`  step ${String(idx + 1).padStart(2, '0')}（幕 ${L.sceneId}）起点 ${start.toFixed(2)}s，目标 ${target.toFixed(2)}s`);
+  try { await action(); } catch (e) { console.warn(`    操作异常（不中断）: ${e.message}`); }
+  const spent = nowT() - start;
+  if (spent < target) await wait((target - spent) * 1000);
+  const end = nowT();
+  steps.push({
+    line: idx + 1, sceneId: L.sceneId, start, end,
+    tts: `tts_segs/line_${String(idx + 1).padStart(2, '0')}.mp3`,
+    caption: L.caption, speak: L.speak, ttsDur: +lineDur[idx].toFixed(3),
+  });
+  if (end - start > target + 1) {
+    console.warn(`    ⚠ 实际 ${(end - start).toFixed(2)}s 超目标 ${target.toFixed(2)}s（操作耗时偏长）`);
+  }
+}
+
+try {
+  console.log('[3/6] 打开页面（?tour=1 自动导览）');
+  await page.goto(`http://localhost:${PORT}/?tour=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(
-    () => {
-      const hasCanvas = !!document.querySelector('#canvas-container canvas');
-      const textOK = /顶点|三角|Triangle|Vertex/i.test(document.body.innerText);
-      return hasCanvas || textOK;
-    },
+    () => !!document.querySelector('#canvas-container canvas')
+      || /顶点|三角|Triangle|Vertex/i.test(document.body.innerText),
     { timeout: 120000 }
   ).catch(() => {});
-  await wait(1500);
-
-  mark('first_frame');
-
-  // 关闭新手引导浮窗（headless 新 context 必弹）
   await page.evaluate(() => document.getElementById('ob-skip')?.click());
+  await page.waitForSelector('#tour-card.show', { timeout: 60000 }).catch(() => {});
   await wait(400);
 
-  // 等待 tour 自动弹出（?tour=1 触发，900ms 延时）
-  await page.waitForSelector('#tour-card.show', { timeout: 60000 }).catch(() => {});
-  await wait(300);
-  mark('tour_visible');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 1：开场 + 60 秒交互式导览（约 30s）
-  // 依次走完 tour 5 步，每步停留 4s 让观众看清
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 1] 导览 5 步依次演示');
-  mark('s1_start');
-  for (let i = 0; i < 5; i++) {
-    mark(`s1_step${i + 1}`);
-    // tour 自动推进；每步停留 3s
-    await wait(3000);
-    if (i < 4) {
+  // ── 幕 1：导览 ────────────────────────────────────────────────
+  console.log('[4/6] 幕 1–2');
+  await runStep(0, async () => { /* tour 第 1 步已展示，纯旁白开场 */ });
+  await runStep(1, async () => {
+    for (let k = 0; k < 4; k++) {
       await page.evaluate(() => document.getElementById('tour-next')?.click());
-      await wait(600);
+      await wait(1500);
+      if (k === 1) await page.screenshot({ path: path.join(OUT, 'shot_1_tour.png') });
     }
-  }
-  // 幕 1 末尾截 shot_1
-  await page.screenshot({ path: path.join(OUT, 'shot_1_tour.png'), fullPage: false });
-  mark('s1_end');
-
-  // 关闭 tour（点击"完成"后的按钮，或直接点 skip）
-  await page.evaluate(() => {
-    // 尝试按 Esc 关闭
-    document.getElementById('tour-skip')?.click();
-    const ring = document.getElementById('tour-ring');
-    if (ring) ring.classList.remove('show');
-    const spot = document.getElementById('tour-spot');
-    if (spot) spot.classList.remove('show');
-    const card = document.getElementById('tour-card');
-    if (card) card.classList.remove('show');
-  });
-  await wait(600);
-  mark('tour_closed');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 2：26 族拓扑切换 + 场景向导（约 30s）
-  // 切换 Diamond / Octet / 孔隙率调节 → 打开场景向导选「骨科多孔支架」
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 2] 拓扑切换 + 场景向导');
-  mark('s2_start');
-
-  // 切 Diamond
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-type="diamond"]');
-    if (b) { b.dispatchEvent(new Event('click', { bubbles: true })); b.scrollIntoView({ block: 'center' }); }
-  });
-  await wait(2000);
-
-  // 切 Octet（truss 桁架）
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-type="octet"]');
-    if (b) { b.dispatchEvent(new Event('click', { bubbles: true })); b.scrollIntoView({ block: 'center' }); }
-  });
-  await wait(1500);
-
-  // 孔隙率滑块 → 45%
-  await page.evaluate(() => {
-    const s = document.getElementById('porosity');
-    if (s) { s.value = '45'; s.dispatchEvent(new Event('input', { bubbles: true })); }
-  });
-  await wait(1500);
-
-  // 打开场景向导
-  await page.evaluate(() => document.getElementById('btn-wizard')?.click());
-  await wait(600);
-  mark('wizard_open');
-
-  // 选「骨科多孔支架」= id bone
-  await page.evaluate(() => {
-    const body = document.getElementById('wizard-body');
-    if (!body) return;
-    // wizard 场景卡片以 data-scenario="bone" 或含文本匹配
-    const cards = body.querySelectorAll('[data-scenario], .wiz-scenario, .wizard-scenario');
-    let picked = null;
-    cards.forEach((c) => {
-      if (!picked && (c.dataset.scenario === 'bone' || c.textContent?.includes('骨科多孔支架'))) picked = c;
+    await page.evaluate(() => document.getElementById('tour-skip')?.click());
+    await page.evaluate(() => {
+      for (const id of ['tour-ring', 'tour-spot', 'tour-card']) {
+        document.getElementById(id)?.classList.remove('show');
+      }
     });
-    if (picked) { picked.click(); picked.scrollIntoView({ block: 'center' }); }
-    else {
-      // 兜底：按文本点击
-      const els = [...body.querySelectorAll('*')].filter(
-        (el) => el.childElementCount === 0 && el.textContent?.includes('骨科多孔支架')
-      );
-      els[0]?.click();
-    }
   });
-  await wait(1500);
 
-  // 点击「下一步」触发 Pareto 计算
-  await page.evaluate(() => document.getElementById('wiz-next')?.click());
-  await wait(4000);
-
-  // Top-3 Pareto 回填（再点下一步）
-  await page.evaluate(() => document.getElementById('wiz-next')?.click());
-  await wait(3000);
-
-  // 关掉向导
-  await page.evaluate(() => document.getElementById('wizard-close')?.click());
-  await wait(600);
-  mark('s2_end');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 3：模块 A · 多构型同屏对比台（约 35s）
-  // 点击 #btn-compare → 一键加载经典 3 族对照 → 展示雷达图 + 矩阵
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 3] 多构型对比台');
-  mark('s3_start');
-
-  await page.evaluate(() => document.getElementById('btn-compare')?.click());
-  await wait(800);
-  mark('compare_open');
-
-  // 一键加载经典 3 族对照
-  await page.evaluate(() => document.getElementById('compare-lab-classic')?.click());
-  await wait(3000);
-  mark('compare_loaded');
-
-  // 平稳滚动展示雷达图
-  await page.evaluate(() => {
-    const radar = document.getElementById('compare-lab-radar');
-    if (radar) radar.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // ── 幕 2：拓扑切换 + 场景向导 ─────────────────────────────────
+  await runStep(2, async () => {
+    await page.evaluate(() => {
+      const b = document.querySelector('[data-type="diamond"]');
+      if (b) { b.dispatchEvent(new Event('click', { bubbles: true })); b.scrollIntoView({ block: 'center' }); }
+    });
+    await wait(1500);
+    await page.evaluate(() => {
+      const b = document.querySelector('[data-type="octet"]');
+      if (b) { b.dispatchEvent(new Event('click', { bubbles: true })); b.scrollIntoView({ block: 'center' }); }
+    });
+    await wait(1200);
+    await page.evaluate(() => {
+      const s = document.getElementById('porosity');
+      if (s) { s.value = '45'; s.dispatchEvent(new Event('input', { bubbles: true })); }
+    });
   });
-  await wait(2000);
-
-  // 性能矩阵
-  await page.evaluate(() => {
-    const table = document.getElementById('compare-lab-table-body');
-    if (table) table.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await runStep(3, async () => {
+    await page.evaluate(() => document.getElementById('btn-wizard')?.click());
+    await wait(500);
+    await page.evaluate(() => {
+      const body = document.getElementById('wizard-body');
+      if (!body) return;
+      const cards = body.querySelectorAll('[data-scenario], .wiz-scenario, .wizard-scenario');
+      let picked = null;
+      cards.forEach((c) => {
+        if (!picked && (c.dataset.scenario === 'bone' || c.textContent?.includes('骨科多孔支架'))) picked = c;
+      });
+      if (picked) picked.click();
+      else [...body.querySelectorAll('*')].find((el) => el.childElementCount === 0 && el.textContent?.includes('骨科多孔支架'))?.click();
+    });
+    await wait(800);
+    await page.evaluate(() => document.getElementById('wiz-next')?.click());
+    await wait(2500);
+    await page.evaluate(() => document.getElementById('wiz-next')?.click());
+    await wait(2000);
+    await page.evaluate(() => document.getElementById('wizard-close')?.click());
   });
-  await wait(2000);
 
-  // 截 shot_2
-  await page.screenshot({ path: path.join(OUT, 'shot_2_compare.png'), fullPage: false });
-  mark('s3_screenshot');
-
-  // 关闭对比抽屉
-  await page.evaluate(() => document.getElementById('compare-lab-close')?.click());
-  await wait(600);
-  mark('s3_end');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 4：模块 B · 内置 ABAQUS T4 实测样本一键验真（约 35s）
-  // 展开 sect-expfit → 点 p60 → 展示曲线拟合 → 骨支架仿真工作台一键加载 T4 三点曲线
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 4] T4 实测样本验真');
-  mark('s4_start');
-
-  // 展开 sect-expfit
-  await page.evaluate(() => {
-    const det = document.getElementById('sect-expfit');
-    if (det && det.tagName === 'DETAILS') {
-      det.setAttribute('open', '');
-      det.dispatchEvent(new Event('toggle', { bubbles: true }));
-      det.dispatchEvent(new Event('click', { bubbles: true }));
-    } else {
-      // 找 summary 点击
-      const sum = document.querySelector('#sect-expfit summary');
-      if (sum) sum.click();
-    }
-    det?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // ── 幕 3：多构型对比台 ────────────────────────────────────────
+  console.log('[5/6] 幕 3–5');
+  await runStep(4, async () => {
+    await page.evaluate(() => document.getElementById('btn-compare')?.click());
+    await wait(600);
+    await page.evaluate(() => document.getElementById('compare-lab-classic')?.click());
+    await wait(2000);
   });
-  await wait(800);
-
-  // 点内置 p60 按钮
-  mark('t4_p60_click');
-  await page.evaluate(() => {
-    const btn = document.querySelector('[data-t4-demo="p60"]');
-    if (btn) { btn.click(); btn.scrollIntoView({ block: 'center' }); }
+  await runStep(5, async () => {
+    await page.evaluate(() => document.getElementById('compare-lab-radar')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    await wait(1500);
+    await page.evaluate(() => document.getElementById('compare-lab-table-body')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    await wait(1200);
+    await page.screenshot({ path: path.join(OUT, 'shot_2_compare.png') });
+    await page.evaluate(() => document.getElementById('compare-lab-close')?.click());
   });
-  await wait(3000);
-  mark('t4_p60_loaded');
 
-  // 把 L0/A0 自动填入期望值（p60 H0=8 / A0=64）
-  await page.evaluate(() => {
-    const l0 = document.getElementById('expfit-l0');
-    const a0 = document.getElementById('expfit-area');
-    if (l0) { l0.value = '8'; l0.dispatchEvent(new Event('input', { bubbles: true })); }
-    if (a0) { a0.value = '64'; a0.dispatchEvent(new Event('input', { bubbles: true })); }
+  // ── 幕 4：T4 实测样本验真 ─────────────────────────────────────
+  await runStep(6, async () => {
+    await page.evaluate(() => {
+      const det = document.getElementById('sect-expfit');
+      if (det && det.tagName === 'DETAILS') det.setAttribute('open', '');
+      else document.querySelector('#sect-expfit summary')?.click();
+      det?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    await wait(500);
+    await page.evaluate(() => {
+      const btn = document.querySelector('[data-t4-demo="p60"]');
+      if (btn) { btn.click(); btn.scrollIntoView({ block: 'center' }); }
+    });
+    await wait(2000);
+    await page.evaluate(() => {
+      const l0 = document.getElementById('expfit-l0');
+      const a0 = document.getElementById('expfit-area');
+      if (l0) { l0.value = '8'; l0.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (a0) { a0.value = '64'; a0.dispatchEvent(new Event('input', { bubbles: true })); }
+    });
   });
-  await wait(2500);
-
-  // 截 shot_3
-  await page.screenshot({ path: path.join(OUT, 'shot_3_t4_fit.png'), fullPage: false });
-  mark('s4_screenshot');
-
-  // 滚动到骨支架仿真工作台 / 一键加载 T4 三点实测曲线
-  await page.evaluate(() => {
-    const btn = document.getElementById('btn-scaffold-t4-demo');
-    if (btn) { btn.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  await runStep(7, async () => {
+    await page.evaluate(() => {
+      const btn = document.getElementById('btn-scaffold-t4-demo');
+      if (btn) { btn.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    });
+    await wait(600);
+    await page.evaluate(() => document.getElementById('btn-scaffold-t4-demo')?.click());
+    await wait(2500);
+    await page.evaluate(() => document.getElementById('sect-expfit')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    await wait(800);
+    await page.screenshot({ path: path.join(OUT, 'shot_3_t4_fit.png') });
   });
-  await wait(1500);
 
-  await page.evaluate(() => document.getElementById('btn-scaffold-t4-demo')?.click());
-  await wait(3500);
-
-  // 看一会儿三曲线对比
-  await page.evaluate(() => {
-    const sect = document.getElementById('sect-expfit');
-    if (sect) sect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // ── 幕 5：科研设计报告卡 ──────────────────────────────────────
+  await runStep(8, async () => {
+    await page.evaluate(() => document.getElementById('btn-report')?.click());
+    await wait(800);
+    await page.evaluate(() => {
+      const preview = document.getElementById('report-preview');
+      if (preview) preview.scrollTop = 0;
+    });
   });
-  await wait(2000);
-  mark('s4_end');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 5：模块 B · 一键科研设计报告卡（约 25s）
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 5] 科研设计报告卡');
-  mark('s5_start');
-
-  await page.evaluate(() => document.getElementById('btn-report')?.click());
-  await wait(1200);
-  mark('report_open');
-
-  // 滚动展示报告卡
-  await page.evaluate(() => {
-    const preview = document.getElementById('report-preview');
-    if (preview) preview.scrollTop = 0;
+  await runStep(9, async () => {
+    await page.evaluate(() => {
+      const preview = document.getElementById('report-preview');
+      if (preview) preview.scrollTop = preview.scrollHeight * 0.5;
+    });
+    await wait(1200);
+    await page.evaluate(() => {
+      const preview = document.getElementById('report-preview');
+      if (preview) preview.scrollTop = preview.scrollHeight;
+    });
+    await wait(1000);
+    await page.screenshot({ path: path.join(OUT, 'shot_4_report.png') });
+    await page.evaluate(() => document.getElementById('btn-report-close')?.click());
   });
-  await wait(1500);
 
-  await page.evaluate(() => {
-    const preview = document.getElementById('report-preview');
-    if (preview) preview.scrollTop = preview.scrollHeight * 0.5;
+  // ── 幕 6：收尾 ────────────────────────────────────────────────
+  console.log('[6/6] 幕 6 收尾');
+  await runStep(10, async () => {
+    await page.evaluate(() => {
+      document.querySelector('[data-type="gyroid"]')?.click();
+      document.getElementById('canvas-container')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   });
-  await wait(1800);
-
-  await page.evaluate(() => {
-    const preview = document.getElementById('report-preview');
-    if (preview) preview.scrollTop = preview.scrollHeight;
-  });
-  await wait(1500);
-
-  // 截 shot_4
-  await page.screenshot({ path: path.join(OUT, 'shot_4_report.png'), fullPage: false });
-  mark('s5_screenshot');
-
-  await page.evaluate(() => document.getElementById('btn-report-close')?.click());
-  await wait(600);
-  mark('s5_end');
-
-  // ══════════════════════════════════════════════════════════════
-  // 幕 6：收尾（约 10s）
-  // 回到 3D 主视口，展示默认 Gyroid 自转
-  // ══════════════════════════════════════════════════════════════
-  console.log('[幕 6] 收尾');
-  mark('s6_start');
-
-  // 切回默认 Gyroid 展示
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-type="gyroid"]');
-    if (b) b.click();
-    const canvas = document.getElementById('canvas-container');
-    if (canvas) canvas.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  });
-  await wait(5000);
-  mark('s6_end');
-
-  // 最终停留几秒做收尾字幕
-  await wait(2500);
-  mark('all_done');
+  await runStep(11, async () => { /* 自转收尾 */ });
+  await wait(2000); // 片尾余韵
 } catch (e) {
-  console.error('录屏过程中出错:', e.message);
-  console.error(e.stack);
+  console.error('录屏过程出错:', e.message);
 } finally {
-  // 必须先关闭 ctx 让 Playwright 落盘 webm
   const video = page.video();
   await ctx.close().catch(() => {});
-  if (video) {
-    videoPath = await video.path().catch(() => null);
-  }
+  if (video) videoPath = await video.path().catch(() => null);
   await browser.close().catch(() => {});
   try { server.kill(); } catch {}
 }
 
-// ── 4. 写 scene_times.json ──────────────────────────────────────
-const firstT = marks[0]?.t ?? Date.now();
-const absoluteTimes = {};
-for (const m of marks) {
-  absoluteTimes[m.name] = +((m.t - firstT) / 1000).toFixed(2);
-}
-writeFileSync(
-  path.join(OUT, 'scene_times.json'),
-  JSON.stringify({
-    recordedAt: new Date().toISOString(),
-    viewport: { width: 1600, height: 900 },
-    videoPath: videoPath,
-    sceneTimes: absoluteTimes,
-    marks: marks.map((m) => ({ name: m.name, t: +((m.t - firstT) / 1000).toFixed(2) })),
-  }, null, 2),
-  'utf8'
-);
+// ── 写 scene_times.json ─────────────────────────────────────────
+const allDoneT = nowT();
+writeFileSync(path.join(OUT, 'scene_times.json'), JSON.stringify({
+  recordedAt: new Date().toISOString(),
+  recZeroEpoch: rec_zero,
+  viewport: { width: 1600, height: 900 },
+  videoPath,
+  allDone: allDoneT,
+  steps,
+  lineDurations: lineDur,
+}, null, 2), 'utf8');
 
-console.log('\n[4/7] 录屏结束');
+console.log('\n录屏结束');
 console.log('  raw webm :', videoPath || '(无)');
-console.log('  scene_times.json 已落盘');
-const shots = ['shot_1_tour.png', 'shot_2_compare.png', 'shot_3_t4_fit.png', 'shot_4_report.png'];
-for (const s of shots) {
+console.log(`  steps    : ${steps.length} / 12，all_done=${allDoneT.toFixed(2)}s`);
+for (const s of ['shot_1_tour.png', 'shot_2_compare.png', 'shot_3_t4_fit.png', 'shot_4_report.png']) {
   const p = path.join(OUT, s);
-  console.log(`  ${s} : ${existsSync(p) ? 'OK (' + (await import('node:fs')).statSync(p).size + ' bytes)' : 'MISSING'}`);
+  console.log(`  ${s} : ${existsSync(p) ? 'OK (' + statSync(p).size + ' B)' : 'MISSING'}`);
 }
 console.log('\n下一步：node tpms/.verify/compose_contest_video.mjs');

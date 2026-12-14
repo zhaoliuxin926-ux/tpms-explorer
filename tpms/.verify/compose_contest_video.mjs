@@ -1,18 +1,20 @@
 /**
- * compose_contest_video.mjs —— TPMS Explorer v1.6 参赛版演示视频 · 合成脚本
+ * compose_contest_video.mjs —— TPMS Explorer v1.6 参赛版演示视频 · 合成脚本（v2 硬烧字幕版）
  *
- * 读取 scene_times.json + raw.webm，自动：
- *   1. edge-tts 生成中文旁白（zh-CN-YunxiNeural，男声沉稳科研风）
- *      └─ 失败则降级为静音 + 字幕
- *   2. 对齐各段旁白时长到对应幕时长
- *   3. 生成 UTF-8 .srt 字幕（含硬烧 fallback）
- *   4. FFmpeg 合成 B 站直传标准 H.264 + AAC + 1600×900 + 30fps + yuv420p + faststart
+ * 输入：scene_times.json（12 个 step，相对 rec_zero 的精确 start/end）+ page@*.webm + tts_segs/line_XX.mp3
+ * 流程：
+ *   1. trimStart = max(0, steps[0].start - 0.5) —— 视频/音轨/字幕共用零点
+ *   2. Python Pillow 把 12 条字幕渲染成 1600×110 透明 RGBA PNG 字幕条
+ *      （底部居中半透明深色圆角胶囊 + 微软雅黑粗体白字 + 黑色轻描边）
+ *   3. 12 段旁白 adelay 到各自 clipStart + 全长静音基准 amix → 单一对齐 WAV
+ *   4. FFmpeg filter_complex：trim/fps/scale + 12 层 overlay enable=between(t,...)
+ *      硬烧字幕 → h264_mf + aac，只 map 一路音轨（绝不含 webm 原音轨）
+ *   5. 自检：ffprobe 流规格 + silencedetect（中段静音 ≤6s）+ 6 幕抽帧
  *
- * 产出：sim/out/contest_video/tpms_v1.6_contest_bilibili.mp4
  * 运行：node tpms/.verify/compose_contest_video.mjs
  */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -20,410 +22,244 @@ import path from 'node:path';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
 const OUT = path.resolve(REPO, 'sim/out/contest_video');
-mkdirSync(OUT, { recursive: true });
+const CAP_DIR = path.join(OUT, 'captions');
+const FRAME_DIR = path.join(OUT, 'verify_frames');
+mkdirSync(CAP_DIR, { recursive: true });
+mkdirSync(FRAME_DIR, { recursive: true });
 
 const FFMPEG = 'D:/Program Files (x86)/ACLOS/Cross/recorder-release/ffmpeg.exe';
-const ffprobe = FFMPEG.replace('ffmpeg.exe', 'ffprobe.exe');
+const FFPROBE = FFMPEG.replace('ffmpeg.exe', 'ffprobe.exe');
 const PYTHON = 'python';
-
-// Windows 中文字体（硬烧字幕用）
-const CN_FONT = 'C:/Windows/Fonts/msyh.ttc'; // 微软雅黑
+const FONT_BOLD = 'C:/Windows/Fonts/msyhbd.ttc';
 
 const TIMES_JSON = path.join(OUT, 'scene_times.json');
 const FINAL_MP4 = path.join(OUT, 'tpms_v1.6_contest_bilibili.mp4');
 const FINAL_SRT = path.join(OUT, 'tpms_v1.6_contest.srt');
 const MIXED_WAV = path.join(OUT, 'mixed_audio.wav');
 
-// ── 0. 读取时间戳 ───────────────────────────────────────────────
-console.log('[0/6] 读取 scene_times.json');
-if (!existsSync(TIMES_JSON)) {
-  console.error('scene_times.json 不存在！先跑 gen_contest_video.mjs');
-  process.exit(1);
-}
+// ── 0. 读取 steps 与录屏 ──────────────────────────────────────────
+console.log('[0/7] 读取 scene_times.json');
+if (!existsSync(TIMES_JSON)) { console.error('先跑 gen_contest_video.mjs'); process.exit(1); }
 const tData = JSON.parse(readFileSync(TIMES_JSON, 'utf8'));
-const marks = tData.marks; // [{name, t}]
+const steps = tData.steps;
+if (!Array.isArray(steps) || steps.length === 0) { console.error('steps 为空'); process.exit(1); }
 
-// 录屏 webm 文件名由 Playwright 随机生成（page@<hash>.webm），从 scene_times.json 里取
 let RAW_WEBM = tData.videoPath;
 if (!RAW_WEBM || !existsSync(RAW_WEBM)) {
-  // 兜底：OUT 目录里找第一个 page@*.webm
   const files = readdirSync(OUT).filter((f) => /^page@.*\.webm$/.test(f));
   RAW_WEBM = files.length > 0 ? path.join(OUT, files[0]) : null;
 }
-if (!RAW_WEBM || !existsSync(RAW_WEBM)) {
-  console.error('找不到录屏 webm 文件！');
-  process.exit(1);
+if (!RAW_WEBM || !existsSync(RAW_WEBM)) { console.error('找不到录屏 webm'); process.exit(1); }
+
+const trimStart = Math.max(0, steps[0].start - 0.5);
+const lastT = tData.allDone;
+const finalDur = +(lastT - trimStart).toFixed(3);
+for (const s of steps) {
+  s.clipStart = +(s.start - trimStart).toFixed(3);
+  s.clipEnd = +(s.end - trimStart).toFixed(3);
 }
-console.log(`  raw webm 路径 : ${RAW_WEBM}`);
-const lastMarkT = marks[marks.length - 1].t;
-const videoDur = lastMarkT; // 到最后一个 mark 的时长
-console.log(`  录屏总时长      : ${videoDur.toFixed(2)}s`);
-
-// ── 1. 分镜旁白台本 ─────────────────────────────────────────────
-// 按幕边界（scene start → scene end）生成旁白，自动对齐到对应幕时长
-const scenes = [];
-function getMarkT(name) {
-  const m = marks.find((x) => x.name === name);
-  return m ? m.t : -1;
+// 字幕显示区间：从本句开始一直挂到下一句开始（无空档闪烁），末条挂到片尾
+for (let i = 0; i < steps.length; i++) {
+  steps[i].capEnd = i + 1 < steps.length ? steps[i + 1].clipStart : finalDur;
 }
-
-// 视频裁剪起点：幕 1 开始前 0.5s（裁掉冷启动白屏/等待段，开场直接进导览）
-const trimStart = Math.max(0, getMarkT('s1_start') - 0.5);
-const finalDur = lastMarkT - trimStart; // 成片精确总时长
-console.log(`  裁剪起点 trimStart : ${trimStart.toFixed(2)}s（s1_start - 0.5）`);
-console.log(`  成片精确总时长     : ${finalDur.toFixed(2)}s`);
-
-const sceneSpecs = [
-  { id: 1, name: '开场导览', startMark: 's1_start', endMark: 's1_end',
-    narration: 'TPMS Explorer v1.6 —— 面向骨科多孔支架设计的仿生材料工程平台。60秒交互式导览，开启我们的旅程。' },
-  { id: 2, name: '拓扑切换与场景向导', startMark: 's2_start', endMark: 's2_end',
-    narration: '26族极小曲面与桁架拓扑，一键切换。场景向导支持骨科支架、压缩试样、换热多孔芯三类典型场景。以骨科多孔支架为例，Pareto前沿自动给出候选。' },
-  { id: 3, name: '多构型同屏对比台', startMark: 's3_start', endMark: 's3_end',
-    narration: '多构型同屏对比工作台，最多四组快照。五维雷达图覆盖模量、屈服、渗透率、比表面积与孔隙率。差异一眼可见，论文图表随时导出。' },
-  { id: 4, name: 'T4实测样本一键验真', startMark: 's4_start', endMark: 's4_end',
-    narration: '内置 ABAQUS T4 实测样本 —— 点 p60 即刻载入完整归档曲线。ISO 13314 反演与 Gibson-Ashby 代理同屏对标。三点实测曲线一键加载，三曲线实时对比。' },
-  { id: 5, name: '科研设计报告卡', startMark: 's5_start', endMark: 's5_end',
-    narration: '科研设计报告卡，单源标定参考带，骨长入参考带，诚实边界注记全部内置。HTML 报告与摘要图 PNG 一键导出。' },
-  { id: 6, name: '收尾', startMark: 's6_start', endMark: 's6_end',
-    narration: 'TPMS Explorer —— 从构型到交付，全链路零安装。欢迎体验。' },
-];
-
-for (const spec of sceneSpecs) {
-  const start = getMarkT(spec.startMark);
-  const end = getMarkT(spec.endMark);
-  if (start < 0 || end < 0) {
-    console.warn(`  跳过期 ${spec.id}（找不到时间戳）`);
-    continue;
-  }
-  scenes.push({
-    id: spec.id, name: spec.name,
-    // 相对 trimStart 裁剪后的时间：SRT/音轨/视频共用同一零点
-    clipStart: start - trimStart,
-    clipEnd: end - trimStart,
-    dur: end - start,
-    narration: spec.narration,
-  });
-}
-
-console.log(`  幕数量 : ${scenes.length}`);
-for (const sc of scenes) {
-  console.log(`    幕 ${sc.id} ${sc.name.padEnd(14)} clipStart=${sc.clipStart.toFixed(2)}s → clipEnd=${sc.clipEnd.toFixed(2)}s（幕长 ${sc.dur.toFixed(2)}s）`);
-}
-
-// ── 2. edge-tts 生成中文旁白（Python 子进程）─────────────────────
-console.log('\n[1/6] edge-tts 生成中文旁白');
-const VOICE = 'zh-CN-YunxiNeural';
-const SPEECH_RATE = '-3%'; // 稍慢，科研风
-const audioSegs = []; // [{ path, duration }]
-let ttsOK = true;
-
-// 先检查 edge-tts 是否可用
-const ttsCheck = spawnSync(PYTHON, ['-c', 'import edge_tts; print("OK")'], { encoding: 'utf8', timeout: 10000 });
-if (ttsCheck.status !== 0) {
-  console.warn('  edge-tts 不可用，尝试安装...');
-  spawnSync(PYTHON, ['-m', 'pip', 'install', 'edge-tts', '--quiet'], { encoding: 'utf8', timeout: 60000 });
-  const ttsCheck2 = spawnSync(PYTHON, ['-c', 'import edge_tts; print("OK")'], { encoding: 'utf8', timeout: 10000 });
-  if (ttsCheck2.status !== 0) { ttsOK = false; console.warn('  edge-tts 安装失败，降级为静音方案'); }
-}
-
-async function runTTS(text, outPath) {
-  const py = `
-import asyncio, edge_tts, sys
-async def run():
-    t = edge_tts.Communicate(text="${text.replace(/"/g, '\\"')}", voice="${VOICE}", rate="${SPEECH_RATE}")
-    await t.save("${outPath.replace(/\\/g, '/')}")
-asyncio.run(run())
-print("OK")
-`;
-  const r = spawnSync(PYTHON, ['-c', py], { encoding: 'utf8', timeout: 120000 });
-  return r.status === 0 && existsSync(outPath);
-}
-
-async function genAllNarration() {
-  const TTS_DIR = path.join(OUT, 'tts_segs');
-  mkdirSync(TTS_DIR, { recursive: true });
-
-  for (const sc of scenes) {
-    const segPath = path.join(TTS_DIR, `seg_${sc.id}_${sc.name.replace(/\s+/g, '_')}.mp3`);
-    let ok = false;
-    if (ttsOK) {
-      ok = await runTTS(sc.narration, segPath);
-    }
-    if (!ok) {
-      // 生成静音 MP3 占位（时长 = sc.dur）
-      console.log(`  ⚠ 幕 ${sc.id} TTS 失败，生成 ${sc.dur.toFixed(1)}s 静音占位`);
-      spawnSync(FFMPEG, [
-        '-y', '-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${sc.dur}`,
-        '-c:a', 'libmp3lame', '-q:a', '2', segPath,
-      ], { encoding: 'utf8', timeout: 30000 });
-      ok = true; // 静音占位算成功
-    } else {
-      console.log(`  ✅ 幕 ${sc.id} TTS OK: ${sc.dur.toFixed(1)}s`);
-    }
-    audioSegs.push({ path: segPath, targetDur: sc.dur });
-  }
-}
-await genAllNarration();
-
-// ── 3. 旁白按 clipStart 精确对位（adelay + amix，不做无缝 concat）──────
-console.log('\n[2/6] FFmpeg 按 clipStart 对位旁白（adelay + amix）');
-
-const SEG_DIR = path.join(OUT, 'tts_segs');
-const segFiles = [];
-for (const f of scenes) {
-  const candidates = readdirSync(SEG_DIR).filter((fn) => fn.startsWith(`seg_${f.id}_`));
-  const segPath = candidates.length > 0 ? path.join(SEG_DIR, candidates[0]) : null;
-  segFiles.push({ scene: f, segPath });
+console.log(`  webm       : ${RAW_WEBM}`);
+console.log(`  trimStart  : ${trimStart.toFixed(3)}s，成片总时长 ${finalDur.toFixed(3)}s`);
+for (const s of steps) {
+  console.log(`    句 ${String(s.line).padStart(2, '0')}（幕 ${s.sceneId}）${s.clipStart.toFixed(2)} → ${s.clipEnd.toFixed(2)}s，字幕挂到 ${s.capEnd.toFixed(2)}s，旁白 ${s.ttsDur}s`);
 }
 
 function probeDur(p) {
-  const r = spawnSync(ffprobe, [
-    '-v', 'error', '-show_entries', 'format=duration',
-    '-of', 'default=noprint_wrappers=1:nokey=1', p,
-  ], { encoding: 'utf8', timeout: 15000 });
+  const r = spawnSync(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration',
+    '-of', 'default=noprint_wrappers=1:nokey=1', p], { encoding: 'utf8', timeout: 15000 });
   return parseFloat(r.stdout.trim()) || 0;
 }
 
-// 每段旁白先统一采样率/声道，再 adelay 到 clipStart（毫秒，双声道各一份）；
-// 额外叠一条全长静音基准，amix 后总时长 = finalDur，音轨零点与视频/SRT 完全一致。
-const ffmpegPadArgs = ['-y'];
-const filterParts = [];
-const mixLabels = [];
-let inputIdx = 0;
-for (const { scene, segPath } of segFiles) {
-  const delayMs = Math.max(0, Math.round(scene.clipStart * 1000));
-  if (segPath && existsSync(segPath)) {
-    ffmpegPadArgs.push('-i', segPath);
-  } else {
-    // 缺失段落用静音占位，保持 amix 输入数一致
-    console.warn(`  幕 ${scene.id} 原始 mp3 缺失，使用静音占位`);
-    ffmpegPadArgs.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=0.2');
-  }
-  filterParts.push(
-    `[${inputIdx}:a]aresample=44100,aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,adelay=${delayMs}|${delayMs}[a${scene.id}]`
-  );
-  mixLabels.push(`[a${scene.id}]`);
-  console.log(`    幕 ${scene.id} 旁白 adelay = ${delayMs} ms（clipStart=${scene.clipStart.toFixed(2)}s）`);
-  inputIdx++;
+// ── 1. Pillow 渲染 12 张字幕条 PNG ────────────────────────────────
+console.log('\n[1/7] Pillow 渲染字幕条（1600×110 RGBA 胶囊）');
+const capList = steps.map((s) => ({ file: path.join(CAP_DIR, `cap_${String(s.line).padStart(2, '0')}.png`).replace(/\\/g, '/'), text: s.caption }));
+const capsJsonPath = path.join(CAP_DIR, 'caps.json');
+writeFileSync(capsJsonPath, JSON.stringify(capList, null, 2), 'utf8');
+const capsJsonPy = capsJsonPath.replace(/\\/g, '/');
+
+const pyRender = `
+import json, os
+from PIL import Image, ImageDraw, ImageFont
+FONT = r"${FONT_BOLD}"
+W, H = 1600, 110
+MAXW = 1400
+items = json.load(open(r"${capsJsonPy}", encoding='utf-8'))
+for it in items:
+    text = it['text']
+    size = 30
+    while size >= 26:
+        font = ImageFont.truetype(FONT, size)
+        tmp = ImageDraw.Draw(Image.new('RGBA', (8, 8)))
+        lines, cur = [], ''
+        for ch in text:
+            trial = cur + ch
+            if tmp.textlength(trial, font=font) > MAXW and cur:
+                lines.append(cur); cur = ch
+            else:
+                cur = trial
+        if cur: lines.append(cur)
+        if len(lines) <= 2:
+            break
+        size -= 2
+    if len(lines) > 2:
+        lines = [lines[0], ''.join(lines[1:])]
+    lh = size + 12
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    widths = [dr.textlength(t, font=font) for t in lines]
+    bw = int(max(widths) + 72)
+    bh = lh * len(lines) + 26
+    bx = (W - bw) // 2
+    by = (H - bh) // 2
+    dr.rounded_rectangle([bx, by, bx + bw, by + bh], radius=20, fill=(8, 12, 24, 205))
+    y = by + 13
+    for t, w in zip(lines, widths):
+        dr.text(((W - w) / 2, y), t, font=font, fill=(255, 255, 255, 255),
+                stroke_width=1, stroke_fill=(0, 0, 0, 255))
+        y += lh
+    img.save(it['file'])
+    # 同步输出 RGBA 原始字节流：OBS 内嵌 FFmpeg 无 PNG 解码器，
+    # 用 -f rawvideo -pixel_format rgba 直接喂像素，绕开一切图像编解码依赖
+    with open(it['file'].replace('.png', '.rgba'), 'wb') as fp:
+        fp.write(img.tobytes())
+    print('OK', os.path.basename(it['file']), 'size', size, 'lines', len(lines))
+`;
+const pyR = spawnSync(PYTHON, ['-c', pyRender], { encoding: 'utf8', timeout: 120000 });
+console.log(pyR.stdout?.trim());
+if (pyR.status !== 0) { console.error('Pillow 渲染失败:', pyR.stderr); process.exit(1); }
+for (const c of capList) {
+  if (!existsSync(c.file)) { console.error('字幕条缺失: ' + c.file); process.exit(1); }
 }
-// 全长静音基准输入
-ffmpegPadArgs.push('-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${finalDur.toFixed(3)}`);
-filterParts.push(`[${inputIdx}:a]aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo[base]`);
-mixLabels.push('[base]');
 
-filterParts.push(
-  `${mixLabels.join('')}amix=inputs=${mixLabels.length}:normalize=0:dropout_transition=0,atrim=duration=${finalDur.toFixed(3)},asetpts=PTS-STARTPTS[out]`
-);
-
-ffmpegPadArgs.push('-filter_complex', filterParts.join(';'));
-ffmpegPadArgs.push('-map', '[out]', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', MIXED_WAV);
-
-const padResult = spawnSync(FFMPEG, ffmpegPadArgs, { encoding: 'utf8', timeout: 120000 });
-if (padResult.status !== 0 || !existsSync(MIXED_WAV)) {
-  console.error('  ❌ 旁白对位混音失败！');
-  console.error('  stderr:', padResult.stderr?.split('\n').slice(-15).join('\n'));
-  spawnSync(FFMPEG, ['-y', '-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${finalDur.toFixed(3)}`, '-c:a', 'pcm_s16le', MIXED_WAV]);
-  console.warn('  ⚠ 已降级为静音 WAV 音轨');
-} else {
-  console.log(`  ✅ 旁白对位完成，WAV 实测时长 ${probeDur(MIXED_WAV).toFixed(3)}s（目标 ${finalDur.toFixed(3)}s）`);
+// ── 2. 旁白 adelay + amix 对位混音（单音轨、零重叠）─────────────────
+console.log('\n[2/7] 旁白对位混音');
+const mixArgs = ['-y'];
+const filters = [];
+const labels = [];
+let n = 0;
+for (const s of steps) {
+  const p = path.join(OUT, s.tts);
+  const delayMs = Math.max(0, Math.round(s.clipStart * 1000));
+  if (existsSync(p)) mixArgs.push('-i', p);
+  else mixArgs.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=0.2');
+  filters.push(`[${n}:a]aresample=44100,aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,adelay=${delayMs}|${delayMs}[a${s.line}]`);
+  labels.push(`[a${s.line}]`);
+  n++;
 }
+mixArgs.push('-f', 'lavfi', '-i', `anullsrc=r=44100:cl=stereo:d=${finalDur}`);
+filters.push(`[${n}:a]aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo[base]`);
+labels.push('[base]');
+filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,atrim=duration=${finalDur},asetpts=PTS-STARTPTS[out]`);
+mixArgs.push('-filter_complex', filters.join(';'), '-map', '[out]', '-c:a', 'pcm_s16le', '-ar', '44100', '-ac', '2', MIXED_WAV);
+const mixR = spawnSync(FFMPEG, mixArgs, { encoding: 'utf8', timeout: 120000 });
+if (mixR.status !== 0 || !existsSync(MIXED_WAV)) {
+  console.error('混音失败:', mixR.stderr?.split('\n').slice(-12).join('\n'));
+  process.exit(1);
+}
+console.log(`  ✅ WAV 时长 ${probeDur(MIXED_WAV).toFixed(3)}s（目标 ${finalDur}s）`);
 
-// ── 4. 生成 UTF-8 .srt 字幕文件 ───────────────────────────────────
-console.log('\n[3/6] 生成 SRT 字幕');
+// ── 3. SRT 留存 ───────────────────────────────────────────────────
 function fmtTime(sec) {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  const ms = Math.floor((sec % 1) * 1000);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60), ms = Math.floor((sec % 1) * 1000);
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
 }
-
 let srt = '';
-for (let i = 0; i < scenes.length; i++) {
-  const sc = scenes[i];
-  srt += `${i + 1}\n`;
-  srt += `${fmtTime(sc.clipStart)} --> ${fmtTime(sc.clipEnd)}\n`;
-  // 字幕分两行以内，换行按标点
-  const text = sc.narration;
-  const half = Math.ceil(text.length / 2);
-  let line1 = text.slice(0, half);
-  let line2 = text.slice(half);
-  // 在标点附近断开更好看
-  const punc = '，。；：！？、';
-  for (const p of punc) {
-    const idx = line1.lastIndexOf(p);
-    if (idx > half - 10 && idx < half + 10) {
-      line1 = text.slice(0, idx + 1);
-      line2 = text.slice(idx + 1);
-      break;
-    }
-  }
-  srt += `${line1}\n${line2}\n\n`;
-}
+steps.forEach((s, i) => {
+  srt += `${i + 1}\n${fmtTime(s.clipStart)} --> ${fmtTime(s.capEnd)}\n${s.caption}\n\n`;
+});
 writeFileSync(FINAL_SRT, srt, 'utf8');
-console.log(`  ✅ SRT 已落盘：${FINAL_SRT}（${scenes.length} 条）`);
-console.log(`     首条 : ${fmtTime(scenes[0].clipStart)} --> ${fmtTime(scenes[0].clipEnd)}`);
-console.log(`     末条 : ${fmtTime(scenes[scenes.length - 1].clipStart)} --> ${fmtTime(scenes[scenes.length - 1].clipEnd)}`);
+console.log(`\n[3/7] SRT 留存：首条 ${fmtTime(steps[0].clipStart)}，末条 ${fmtTime(steps[steps.length - 1].clipStart)} --> ${fmtTime(finalDur)}`);
 
-// ── 5. FFmpeg 合成成片 ────────────────────────────────────────────
-console.log('\n[4/6] FFmpeg 合成成片');
-console.log(`  输入 raw.webm : ${RAW_WEBM}`);
-console.log(`  旁白音轨(WAV) : ${MIXED_WAV}`);
-console.log(`  裁剪起点 trimStart : ${trimStart.toFixed(2)}s（视频/音轨/SRT 共用零点）`);
-
-// 这个 FFmpeg 是 OBS 内嵌版：无 libx264/libmp3lame，但有 h264_mf + 原生 aac
-// 两步策略：先做视频裁剪缩放，再硬烧字幕 + 混合音轨（试 subtitles filter）
-// 如果硬烧失败就走软字幕 mux 方案
-
-const srtEscaped = FINAL_SRT.replace(/\\/g, '/').replace(/:/g, '\\:');
-const fontArg = existsSync(CN_FONT) ? `:force_style='FontName=Microsoft YaHei,FontSize=22'` : '';
-
-const vfTrim = [
-  `trim=start=${trimStart.toFixed(3)}:end=${lastMarkT.toFixed(3)}`,
-  `setpts=PTS-STARTPTS`,
-  `fps=30`,
-  `scale=1600:900:flags=lanczos`,
-].join(',');
-
-const vfSub = vfTrim + `,subtitles='${srtEscaped}'${fontArg}`;
-
-// 尝试硬烧字幕合成
-const MP4_TMP = path.join(OUT, 'tpms_v1.6_contest_tmp.mp4');
-const ffmpegSubArgs = [
-  '-y',
-  '-i', RAW_WEBM,
-  '-i', MIXED_WAV,
-  '-vf', vfSub,
-  '-map', '0:v:0',
-  '-map', '1:a:0',
-  '-c:v', 'h264_mf',
-  '-b:v', '5000k',
-  '-pix_fmt', 'yuv420p',
-  '-c:a', 'aac',
-  '-b:a', '192k',
-  '-ar', '44100',
-  '-ac', '2',
-  '-max_muxing_queue_size', '1024',
-  MP4_TMP,
-];
-
-console.log('  尝试硬烧字幕 + h264_mf 编码 ...');
-let encodeOK = false;
-const subResult = spawnSync(FFMPEG, ffmpegSubArgs, { encoding: 'utf8', timeout: 600000 });
-if (subResult.status === 0 && existsSync(MP4_TMP)) {
-  encodeOK = true;
-  // 直接重命名
-  try { renameSync(MP4_TMP, FINAL_MP4); } catch {
-    // 兜底：copy + del
-    try { copyFileSync(MP4_TMP, FINAL_MP4); unlinkSync(MP4_TMP); } catch {}
-  }
-  console.log('  ✅ 硬烧字幕 + h264_mf 编码完成');
-} else {
-  const errTail = (subResult.stderr || '').split('\n').slice(-10).join('\n');
-  console.warn('  ⚠ 硬烧字幕方案失败（subtitles filter 或 h264_mf 不支持）:', errTail);
-
-  // 回退：不硬烧字幕，只用 h264_mf 做裁剪缩放，然后用软字幕 mux
-  console.log('  回退到软字幕方案...');
-  const ffmpegPlainArgs = [
-    '-y',
-    '-i', RAW_WEBM,
-    '-i', MIXED_WAV,
-    '-vf', vfTrim,
-    '-map', '0:v:0',
-    '-map', '1:a:0',
-    '-c:v', 'h264_mf',
-    '-b:v', '5000k',
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac',
-    '-b:a', '192k',
-    '-ar', '44100',
-    '-ac', '2',
-    '-max_muxing_queue_size', '1024',
-    MP4_TMP,
-  ];
-  const plainResult = spawnSync(FFMPEG, ffmpegPlainArgs, { encoding: 'utf8', timeout: 600000 });
-  if (plainResult.status === 0 && existsSync(MP4_TMP)) {
-    encodeOK = true;
-    // 软字幕 mux（SRT 作为 mov_text）
-    const ffmpegSubMux = [
-      '-y', '-i', MP4_TMP, '-i', FINAL_SRT,
-      '-c', 'copy', '-c:s', 'mov_text', '-metadata:s:s:0', 'language=chi',
-      FINAL_MP4,
-    ];
-    const muxResult = spawnSync(FFMPEG, ffmpegSubMux, { encoding: 'utf8', timeout: 120000 });
-    if (muxResult.status === 0) {
-      console.log('  ✅ 软字幕 MP4 mux 完成');
-    } else {
-      console.error('  ❌ 软字幕 mux 也失败');
-      // 最终兜底：只有视频+音频，没字幕轨道
-      spawnSync(FFMPEG, ['-y', '-i', MP4_TMP, '-c', 'copy', FINAL_MP4], { encoding: 'utf8', timeout: 60000 });
-      console.warn('  ⚠ 最终兜底：无字幕轨道 MP4 + 独立 SRT');
-    }
-  } else {
-    console.error('  ❌ h264_mf 也失败！尝试用默认编码器...');
-    // 最终兜底：不指定编码器，让 FFmpeg 自动选
-    spawnSync(FFMPEG, [
-      '-y', '-i', RAW_WEBM, '-i', MIXED_WAV,
-      '-vf', vfTrim,
-      '-c:v', 'h264_nvenc', '-b:v', '5000k', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
-      '-max_muxing_queue_size', '1024',
-      FINAL_MP4,
-    ], { encoding: 'utf8', timeout: 600000 });
-  }
+// ── 4. overlay 硬烧字幕 + 合成 ────────────────────────────────────
+console.log('\n[4/7] FFmpeg overlay 硬烧字幕 + h264_mf 编码');
+const args = ['-y', '-i', RAW_WEBM, '-i', MIXED_WAV];
+for (const c of capList) {
+  // 单帧 rawvideo：overlay 默认 eof_action=repeat，末帧保持 + enable 区间控制显隐
+  args.push('-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', '1600x110',
+    '-framerate', '30', '-i', c.file.replace(/\.png$/, '.rgba'));
 }
 
-// 清理临时文件
-try { spawnSync('cmd', ['/c', 'del', '/Q', MP4_TMP], { encoding: 'utf8' }); } catch {}
+const fc = [];
+fc.push(`[0:v]trim=start=${trimStart.toFixed(3)}:end=${lastT.toFixed(3)},setpts=PTS-STARTPTS,fps=30,scale=1600:900:flags=lanczos[v0]`);
+for (let i = 0; i < steps.length; i++) {
+  const s = steps[i];
+  const inLabel = i === 0 ? 'v0' : `v${i}`;
+  const outLabel = `v${i + 1}`;
+  fc.push(`[${inLabel}][${i + 2}:v]overlay=0:H-128:enable='between(t,${s.clipStart.toFixed(3)},${s.capEnd.toFixed(3)})'[${outLabel}]`);
+}
+const vout = `v${steps.length}`;
+args.push('-filter_complex', fc.join(';'));
+args.push('-map', `[${vout}]`, '-map', '1:a:0'); // 仅一路音轨：对齐后的 WAV
+args.push('-c:v', 'h264_mf', '-b:v', '5000k', '-pix_fmt', 'yuv420p');
+args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2');
+args.push('-max_muxing_queue_size', '1024', '-t', finalDur.toFixed(3), FINAL_MP4);
 
-// ── 6. 核验成片 ────────────────────────────────────────────────────
-console.log('\n[5/6] 核验成片');
-if (existsSync(FINAL_MP4)) {
-  const sizeMB = (readFileSync(FINAL_MP4).length / 1024 / 1024).toFixed(2);
-  console.log(`  文件大小 : ${sizeMB} MB`);
+const encR = spawnSync(FFMPEG, args, { encoding: 'utf8', timeout: 600000 });
+if (encR.status !== 0 || !existsSync(FINAL_MP4)) {
+  console.error('  ❌ 合成失败:', encR.stderr?.split('\n').slice(-25).join('\n'));
+  process.exit(1);
+}
+console.log('  ✅ 硬烧字幕成片完成');
 
-  // ffprobe 详细信息
-  const probeOut = spawnSync(ffprobe, [
-    '-v', 'error',
-    '-show_entries', 'stream=codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration,size',
-    '-of', 'json',
-    FINAL_MP4,
-  ], { encoding: 'utf8', timeout: 15000 });
+// ── 5. ffprobe 核验：流规格 + 音轨数 ──────────────────────────────
+console.log('\n[5/7] ffprobe 核验');
+const probeR = spawnSync(FFPROBE, ['-v', 'error', '-show_entries',
+  'stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration,size',
+  '-of', 'json', FINAL_MP4], { encoding: 'utf8', timeout: 15000 });
+const info = JSON.parse(probeR.stdout);
+const audioStreams = info.streams.filter((s) => s.codec_type === 'audio');
+console.log(`  时长 ${parseFloat(info.format.duration).toFixed(3)}s，大小 ${(info.format.size / 1048576).toFixed(2)} MB`);
+for (const s of info.streams) {
+  if (s.codec_type === 'video') console.log(`  视频: ${s.codec_name} ${s.width}x${s.height} ${s.r_frame_rate}`);
+  if (s.codec_type === 'audio') console.log(`  音频: ${s.codec_name} ${s.sample_rate}Hz ${s.channels}ch`);
+}
+console.log(`  音频流数量 = ${audioStreams.length}${audioStreams.length === 1 ? ' ✅' : ' ❌ 必须为 1'}`);
 
-  try {
-    const info = JSON.parse(probeOut.stdout);
-    console.log(`  时长     : ${parseFloat(info.format.duration).toFixed(2)}s`);
-    for (const s of info.streams) {
-      if (s.codec_type === 'video') {
-        console.log(`  视频流   : ${s.codec_name} ${s.width}x${s.height} ${s.r_frame_rate}fps`);
-      } else if (s.codec_type === 'audio') {
-        console.log(`  音频流   : ${s.codec_name} ${s.sample_rate}Hz ${s.channels}ch`);
-      } else if (s.codec_type === 'subtitle') {
-        console.log(`  字幕流   : ${s.codec_name} ✅`);
-      }
-    }
-  } catch {
-    console.log('  ffprobe 输出解析失败:', probeOut.stdout?.slice(0, 300));
-  }
-} else {
-  console.error('  ❌ 最终 MP4 不存在！');
+// ── 6. silencedetect 自检 ─────────────────────────────────────────
+console.log('\n[6/7] 静音检测（noise=-45dB，只列 ≥5s 段）');
+const sd = spawnSync(FFMPEG, ['-i', FINAL_MP4, '-af', 'silencedetect=noise=-45dB:d=5', '-f', 'null', '-'],
+  { encoding: 'utf8', timeout: 300000 });
+const sdLines = (sd.stderr || '').split('\n').filter((l) => /silence_(start|end)/.test(l));
+if (sdLines.length === 0) console.log('  ✅ 无 ≥5s 静音段');
+else {
+  console.log(sdLines.join('\n'));
+  const midSilence = sdLines.filter((l) => {
+    const m = l.match(/silence_start:\s*([\d.]+)/);
+    return m && parseFloat(m[1]) > 2 && parseFloat(m[1]) < finalDur - 8;
+  });
+  console.log(midSilence.length === 0 ? '  ✅ 中段无 ≥5s 静音' : '  ⚠ 中段存在长静音，需检查');
 }
 
-// 核验截图
-console.log('\n[6/6] 核验截图');
-const shotNames = ['shot_1_tour.png', 'shot_2_compare.png', 'shot_3_t4_fit.png', 'shot_4_report.png'];
-let allShotsOK = true;
-for (const s of shotNames) {
-  const p = path.join(OUT, s);
-  if (existsSync(p)) {
-    const sz = readFileSync(p).length;
-    console.log(`  ✅ ${s}  ${(sz / 1024).toFixed(1)} KB`);
-  } else {
-    console.log(`  ❌ ${s} 缺失`);
-    allShotsOK = false;
-  }
+// ── 7. 6 幕抽帧（rawvideo 输出 + Pillow 转 PNG，绕开 ffmpeg 图像编码器）──
+console.log('\n[7/7] 6 幕代表时刻抽帧');
+const frameJobs = [];
+for (let sceneId = 1; sceneId <= 6; sceneId++) {
+  const first = steps.find((s) => s.sceneId === sceneId);
+  if (!first) continue;
+  const t = Math.min(first.clipStart + 2, finalDur - 1);
+  frameJobs.push({ sceneId, t: +t.toFixed(2), out: path.join(FRAME_DIR, `scene_${sceneId}.png`).replace(/\\/g, '/') });
 }
-
-console.log(`\n=== 全部产物落盘目录 ===`);
-console.log(`  ${OUT}`);
-console.log(`  (该目录在 sim/.gitignore 的 out/ 规则下已被忽略，git status 不会污染仓库)`);
+writeFileSync(path.join(FRAME_DIR, 'jobs.json'), JSON.stringify(frameJobs, null, 2), 'utf8');
+const pyFrames = `
+import json, subprocess
+from PIL import Image
+jobs = json.load(open(r"${path.join(FRAME_DIR, 'jobs.json').replace(/\\/g, '/')}", encoding='utf-8'))
+for j in jobs:
+    r = subprocess.run([r"${FFMPEG}", '-ss', str(j['t']), '-i', r"${FINAL_MP4}",
+                        '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+                       capture_output=True)
+    data = r.stdout
+    if len(data) < 1600 * 900 * 3:
+        print('FAIL', j['sceneId'], len(data)); continue
+    Image.frombytes('RGB', (1600, 900), data[:1600 * 900 * 3]).save(j['out'])
+    print('OK scene', j['sceneId'], '@', j['t'], 's')
+`;
+const fr = spawnSync(PYTHON, ['-c', pyFrames], { encoding: 'utf8', timeout: 180000 });
+console.log(fr.stdout?.trim());
+if (fr.status !== 0) console.error('抽帧异常:', fr.stderr?.slice(-500));
+console.log(`\n成片: ${FINAL_MP4}`);
