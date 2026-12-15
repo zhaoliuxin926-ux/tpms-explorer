@@ -22,7 +22,8 @@ import type { SliceAxis } from './types';
 import { computePhysicsMetrics, estimateAnisotropicStiffness, BASE_MODULUS, BASE_YIELD_STRENGTH, plateauStress } from './physics/gibson-ashby';
 import { analyzeTortuosity3D } from './physics/tortuosity';
 import { radialGradTransform, schwarzPPhase, radialGradThresholdAt } from './core/radial-grad';
-import { regionWeight } from './core/region-grad';
+import { buildRegionMesh } from './geometry/region-mesh';
+import { auditMeshIndices } from './core/mesh-audit';
 import { marchingTetrahedra } from './geometry/marching-tetrahedra';
 import { buildSurface } from './geometry/surface-nets';
 import { computeVertexColors, sampleCoolWarmInto } from './geometry/vertex-coloring';
@@ -435,6 +436,9 @@ window.addEventListener('load', () => {
 
   // 冷启动初始化构建不标脏；此后用户改动才出现标题栏 *
   appBootComplete = true;
+  if (window.self === window.top && new URLSearchParams(location.search).get('wizard') === '1') {
+    document.getElementById('btn-wizard')?.click();
+  }
 });
 
 // ── 按需渲染（P2-3，对齐单文件版方案）──────────────────────
@@ -528,6 +532,7 @@ const taskFlow = { mfgSig: null as string | null, exportSig: null as string | nu
 bindSidebarController({ geometryStateKey, taskFlow });
 
 bindWizard({
+  checkManufacturing: runManufacturing,
   applyCandidate: (patch) => {
     setState(patch);
     syncUI(getState());
@@ -594,6 +599,7 @@ registerExportController({
   get lastExactIso() { return lastExactIso; },
   set lastExactIso(v) { lastExactIso = v; },
   get lastBuildUsedExact() { return lastBuildUsedExact; },
+  set lastBuildUsedExact(v) { lastBuildUsedExact = v; },
   get lastAppliedGeometryKey() { return lastAppliedGeometryKey; },
   set lastAppliedGeometryKey(v) { lastAppliedGeometryKey = v; },
   get lastPhysicsMetrics() { return lastPhysicsMetrics; },
@@ -819,62 +825,70 @@ bindExperimentalFit();
 
 // ── 制造几何检查卡（2026-10-24 审查「补齐制造检查」首档：壁厚/孔喉/封闭腔/连通性）──
 // 体素化走 INP 导出同款主线程 buildVoxelModel；mm 尺度=effMm（显式总宽优先，自动=1 period=1mm）。
+async function runManufacturing(minWallOverride?: number) {
+  const s = getState(), sig = geometryStateKey(s);
+  if (s.model === 'strut') throw new Error('线框模式无壁厚语义，请先切换到曲面模式');
+  const unsupported = voxelUnsupportedReasons(s);
+  if (unsupported.length) throw new Error('暂不支持：' + unsupported.join('、') + '（体素与交付几何不一致）');
+  const num = (id: string, def: number, lo: number, hi: number) => {
+    const v = Number((document.getElementById(id) as HTMLInputElement | null)?.value ?? def);
+    return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
+  };
+  const Rmfg = Math.round(num('mfg-res', 48, 24, 96));
+  const minWall = minWallOverride ?? num('mfg-minwall', 0.4, 0.05, 5);
+  if (!Number.isFinite(minWall) || minWall <= 0) throw new Error('请输入有效的最小打印壁厚');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const exp = await loadExport();
+  // 体素化走 targetPorosity 二分（scenario/INP 已验证路径——voxel-model 的 iso 槽位是
+  // bias 语义非等值面值，直传解析 isoStar 会全固相；体素二分与 exact 的 iso 口径差在
+  // 制造检查的 h 级量化误差内，note 已披露）
+  const vox = exp.buildVoxelModel({
+    type: s.type, periods: s.cellSize, weights: s.weights,
+    structureMode: s.structureMode, containerShape: s.containerShape,
+    thickness: s.thickness, targetPorosity: s.porosity / 100, iso: 0,
+    customFormula: s.customFormula, stress: s.stress,
+  }, Rmfg);
+  const hMm = vox.hWc * effMm(s);
+  const { auditManufacturing } = await import('./physics/manufacturing-audit');
+  const rep = auditManufacturing(vox, hMm, { minWallMm: minWall });
+  const f2 = (v: number | undefined) => (v != null && Number.isFinite(v) ? v.toFixed(3) : '—');
+  const warnTxt = rep.warnings.length
+    ? '\n⚠ ' + rep.warnings.join('\n⚠ ')
+    : '\n✓ 未触发阈值告警（阈值仅几何比对，工艺结论以实际设备/材料为准）';
+  if (sig !== geometryStateKey(getState())) throw new Error('设计已变化，请重新检查');
+  const text =
+  '最小壁厚（medial 旋转不变）：' + f2(rep.minWallMm.medial) + ' mm（轴向 x/y/z：'
+    + rep.minWallMm.axial.map((v) => f2(v)).join(' / ') + '，上界口径）\n'
+  + '主域孔喉：medial ' + f2(rep.minThroatMm.medial) + ' mm · 轴向 ' + f2(rep.minThroatMm.axialMin) + ' mm\n'
+  + '封闭孔腔：' + rep.closedDomains + ' 个域 · 占孔隙 ' + (rep.closedPoreFraction * 100).toFixed(2) + '%\n'
+  + '孔隙连通：主域占 ' + (rep.mainPoreFraction * 100).toFixed(1) + '%\n'
+  + '体素 R=' + rep.R + '（h=' + rep.voxelSizeMm.toFixed(4) + ' mm，量化误差量级=h）'
+  + warnTxt;
+  return { text, report: rep, vox, hMm, sig };
+}
+
 function bindManufacturingCard(): void {
-  const btn = document.getElementById('btn-mfg');
+  const btn = document.getElementById('btn-mfg') as HTMLButtonElement | null;
   const outEl = document.getElementById('mfg-result');
   if (!btn || !outEl) return;
   btn.addEventListener('click', async () => {
-    const s = getState();
-    if (s.model === 'strut') { flashToast('制造检查暂支持曲面族（线框模式无壁厚语义）'); return; }
-    // 【批十一 P1】体素口径守卫：混合/渐变/端板等配置开启时体素化结果不对应交付几何
-    //（外部评估实证：配置切换而体素 SHA 恒同）——fail-closed 拒绝，不再静默审计均匀几何
-    const voxUnsupported = voxelUnsupportedReasons(s);
-    if (voxUnsupported.length) {
-      flashToast('制造检查暂不支持：' + voxUnsupported.join('、') + '（体素口径为基础均匀多孔段，检查结果将不对应交付几何）——请关闭相关配置后重跑');
-      return;
-    }
-    const num = (id: string, def: number, lo: number, hi: number) => {
-      const v = Number((document.getElementById(id) as HTMLInputElement | null)?.value ?? def);
-      return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
-    };
-    const Rmfg = Math.round(num('mfg-res', 48, 24, 96));
-    const minWall = num('mfg-minwall', 0.4, 0.05, 5);
+    btn.disabled = true;
     btn.textContent = '体素化中…';
-    await new Promise((r) => setTimeout(r, 40));
+    outEl.textContent = '';
+    outEl.style.display = 'none';
+    taskFlow.mfgSig = null;
+    refreshTaskFlow();
     try {
-      const exp = await loadExport();
-      // 体素化走 targetPorosity 二分（scenario/INP 已验证路径——voxel-model 的 iso 槽位是
-      // bias 语义非等值面值，直传解析 isoStar 会全固相；体素二分与 exact 的 iso 口径差在
-      // 制造检查的 h 级量化误差内，note 已披露）
-      const vox = exp.buildVoxelModel({
-        type: s.type, periods: s.cellSize, weights: s.weights,
-        structureMode: s.structureMode, containerShape: s.containerShape,
-        thickness: s.thickness, targetPorosity: s.porosity / 100, iso: 0,
-        customFormula: s.customFormula, stress: s.stress,
-      }, Rmfg);
-      const hMm = vox.hWc * effMm(s);
-      const { auditManufacturing } = await import('./physics/manufacturing-audit');
-      const rep = auditManufacturing(vox, hMm, { minWallMm: minWall });
-      const f2 = (v: number | undefined) => (v != null && Number.isFinite(v) ? v.toFixed(3) : '—');
-      const warnTxt = rep.warnings.length
-        ? '\n⚠ ' + rep.warnings.join('\n⚠ ')
-        : '\n✓ 未触发阈值告警（阈值仅几何比对，工艺结论以实际设备/材料为准）';
+      const { text, report, vox, hMm, sig } = await runManufacturing();
       outEl.style.display = 'block';
-      outEl.textContent =
-        '最小壁厚（medial 旋转不变）：' + f2(rep.minWallMm.medial) + ' mm（轴向 x/y/z：'
-          + rep.minWallMm.axial.map((v) => f2(v)).join(' / ') + '，上界口径）\n'
-        + '主域孔喉：medial ' + f2(rep.minThroatMm.medial) + ' mm · 轴向 ' + f2(rep.minThroatMm.axialMin) + ' mm\n'
-        + '封闭孔腔：' + rep.closedDomains + ' 个域 · 占孔隙 ' + (rep.closedPoreFraction * 100).toFixed(2) + '%\n'
-        + '孔隙连通：主域占 ' + (rep.mainPoreFraction * 100).toFixed(1) + '%\n'
-        + '体素 R=' + rep.R + '（h=' + rep.voxelSizeMm.toFixed(4) + ' mm，量化误差量级=h）'
-        + warnTxt;
-      // P2 形态学分布直方图（制造检查结果区内卡片，非独立 .sect）
-      try { morphoFromVoxels(vox.solid, Rmfg, hMm); } catch { /* 分布图失败不阻断检查 */ }
-      taskFlow.mfgSig = geometryStateKey(s);
+      outEl.textContent = text;
+      try { morphoFromVoxels(vox.solid, report.R, hMm); } catch { /* 分布图失败不阻断检查 */ }
+      taskFlow.mfgSig = sig;
       refreshTaskFlow();
     } catch (err) {
       flashToast('制造检查失败：' + (err instanceof Error ? err.message : String(err)));
     } finally {
+      btn.disabled = false;
       btn.textContent = '运行制造检查';
     }
   });
@@ -1736,61 +1750,7 @@ function bindRadialGradCard(): void {
 }
 bindRadialGradCard();
 
-// ── 【径向双族分区构型】bimodal 分区预览与导出（MT 提取器管线，2026-09-17）──
-// 与 CLI `mesh --region-inner` 完全同源：两族场 smoothstep 凸组合（过渡带无额外零面）+
-// 立方域裁剪（|X|,|Y|,|Z|−rb 半格内移）+ Marching Tetrahedra + δ=1e-6 焊接 + 自环过滤。
-// surface-nets 在两族零面拓扑重组处结构性非流形（CLI 实测 nm 20~52 与 blend 无关）——
-// 预览/导出均走 MT（radial-grad 先例同机理）。一次性预览卡：不进 rebuild 状态机、不写 URL/缓存。
-function runRegionPipeline(outerType: string, innerType: string, rSplit: number, blend: number, cellSize: number, R: number): RadialGradBuild {
-  const k = cellSize, invKP = 1 / (k * Math.PI);
-  const rb = 1 - 0.5 / R;                    // clip 半格内移（CLI 同款：边界 corner 恒负防贴角退化）
-  const fA = getTpmsFunction(outerType as Parameters<typeof getTpmsFunction>[0]);
-  const fB = getTpmsFunction(innerType as Parameters<typeof getTpmsFunction>[0]);
-  const w: Parameters<typeof fA>[3] = [1, 1, 1, 1];
-  const field = (X: number, Y: number, Z: number) => {
-    const s = regionWeight(Math.hypot(X, Y), rSplit, blend);
-    const mx = X / invKP, my = Y / invKP, mz = Z / invKP;   // 归一化物理 → 度规 mx=wc·k（CLI 同款）
-    const v = s * fA(mx, my, mz, w) + (1 - s) * fB(mx, my, mz, w);
-    return Math.max(v, Math.abs(X) - rb, Math.abs(Y) - rb, Math.abs(Z) - rb);
-  };
-  const mt = marchingTetrahedra(field, R);
-  // δ=1e-6 顶点量化焊接 + 自环过滤（CLI mesh 同款）
-  {
-    const Pm = mt.positions, D = 1e6;
-    const weldMap = new Map<string, number>();
-    const remap = new Int32Array(Pm.length / 3);
-    let wCount = 0;
-    for (let v = 0; v < remap.length; v++) {
-      const key = Math.round(Pm[v * 3] * D) + ',' + Math.round(Pm[v * 3 + 1] * D) + ',' + Math.round(Pm[v * 3 + 2] * D);
-      let id = weldMap.get(key);
-      if (id === undefined) { id = wCount++; weldMap.set(key, id); }
-      remap[v] = id;
-    }
-    const keep: number[] = [];
-    for (let t = 0; t < mt.indices.length; t += 3) {
-      const a = remap[mt.indices[t]], b = remap[mt.indices[t + 1]], c = remap[mt.indices[t + 2]];
-      if (a === b || b === c || a === c) continue;
-      keep.push(mt.indices[t], mt.indices[t + 1], mt.indices[t + 2]);
-    }
-    mt.indices = Uint32Array.from(keep);
-    mt.triCount = keep.length / 3;
-  }
-  let vol6 = 0;
-  const Pp = mt.positions, Ii = mt.indices;
-  for (let t = 0; t < Ii.length; t += 3) {
-    const i0 = Ii[t] * 3, i1 = Ii[t + 1] * 3, i2 = Ii[t + 2] * 3;
-    vol6 += Pp[i0] * (Pp[i1 + 1] * Pp[i2 + 2] - Pp[i1 + 2] * Pp[i2 + 1])
-      + Pp[i0 + 1] * (Pp[i1 + 2] * Pp[i2] - Pp[i1] * Pp[i2 + 2])
-      + Pp[i0 + 2] * (Pp[i1] * Pp[i2 + 1] - Pp[i1 + 1] * Pp[i2]);
-  }
-  const volN = Math.abs(vol6) / 6;
-  return {
-    positions: mt.positions, normals: mt.normals, indices: mt.indices, triCount: mt.triCount,
-    porosity: Math.max(0, Math.min(1, 1 - volN / 8)),   // 立方包络（归一域 [-1,1]³ 体积 8）
-    scaleMm: cellSize / 2,                              // 归一域 [-1,1] 全宽 = cellSize
-  };
-}
-
+// ── 径向双族分区：Web 预览及导出使用与 CLI 相同的几何内核 ──
 const REGION_UI_TYPES = ['gyroid', 'diamond', 'schwarz', 'neovius', 'iwp', 'frd', 'lidinoid', 'octo', 'karcher', 'gprime', 'dp', 'dd', 'dg'] as const;
 
 function bindRegionCard(): void {
@@ -1843,7 +1803,7 @@ function bindRegionCard(): void {
         bridge.invalidate();
         activeBuild = null;
         buildGeneration++;
-        const res = runRegionPipeline(s.type, innerSel.value, Number(rS.value), Number(bS.value), s.cellSize, 48);
+        const res = buildRegionMesh(s.type, innerSel.value as Parameters<typeof buildRegionMesh>[1], Number(rS.value), Number(bS.value), s.cellSize, 48);
         const scaled = res.positions.map((v) => v * Math.PI) as Float32Array;
         applyGeometry(scaled, res.normals, res.indices, scaled.length / 3, res.triCount);
         oneShotPreview = 'region';
@@ -1859,10 +1819,10 @@ function bindRegionCard(): void {
     status.textContent = '⏳ HD MT 提取中（R=96，可能数秒）…';
     setTimeout(async () => {
       try {
-        const res = runRegionPipeline(s.type, innerSel.value, Number(rS.value), Number(bS.value), s.cellSize, 96);
-        const audit = auditRadialMeshInline(res.indices);
-        if (audit.open > 0 || audit.nm > 0) {
-          status.textContent = `✗ 水密审计拒绝（open=${audit.open} nm=${audit.nm}）——STL 不导出，与 CLI 水密门同标准`;
+        const res = buildRegionMesh(s.type, innerSel.value as Parameters<typeof buildRegionMesh>[1], Number(rS.value), Number(bS.value), s.cellSize, 96);
+        const audit = auditMeshIndices(res.positions, res.indices, { degenMode: 'shape' });
+        if (audit.openEdges || audit.nonManifoldEdges || audit.degenTris) {
+          status.textContent = `✗ 水密审计拒绝（open=${audit.openEdges} nm=${audit.nonManifoldEdges} degen=${audit.degenTris}）——STL 不导出`;
           return;
         }
         const { exportBinarySTL } = await loadExport();

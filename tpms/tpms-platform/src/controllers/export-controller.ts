@@ -93,6 +93,7 @@ export interface ExportDeps {
   get lastExactIso(): ExactIsoRecord | null;
   set lastExactIso(v: ExactIsoRecord | null);
   get lastBuildUsedExact(): boolean;
+  set lastBuildUsedExact(v: boolean);
   get lastAppliedGeometryKey(): string | null;
   set lastAppliedGeometryKey(v: string | null);
   get lastPhysicsMetrics(): PhysicsMetrics | null;
@@ -342,7 +343,8 @@ export async function ensureExportGradeGeometry(s: AppState, overrideR?: number)
     d.lastBuildResolution = hdR;
     d.lastIsoUsed = res.isoUsed ?? d.lastIsoUsed;
     d.lastAppliedGeometryKey = expectedHdKey;
-    if (expTrio.targetPorosity === undefined && !s.isoGrad.enabled && res.isoUsed != null && Number.isFinite(res.isoUsed)) {
+    d.lastBuildUsedExact = expTrio.targetPorosity === undefined && !s.isoGrad.enabled;
+    if (d.lastBuildUsedExact && res.isoUsed != null && Number.isFinite(res.isoUsed)) {
       d.lastExactIso = { iso: res.isoUsed, stateSig: geometryStateKey(s) };
     }
     d.levelsetOverrideStateKey = null;
@@ -544,6 +546,7 @@ export async function handleExport(fmt: string | null): Promise<void> {
 export async function handleExportInner(fmt: string): Promise<{ ok: boolean; verifyFail?: boolean; filename?: string; summary: string }> {
   const d = D();
   const s = getState();
+  const pkgStart = fmt === 'pkg' ? { container: d.meshCont, tag: meshContTag(), signature: geometryStateKey(s), state: JSON.stringify(s) } : null;
   const base = `tpms-${s.type}-p${s.porosity}-${s.structureMode}`;
   let exportedFile = `${base}.${fmt}`;
   const needGeo = fmt === 'stl' || fmt === 'vtk' || fmt === 'cfdstl' || fmt === 'glb' || fmt === '3mf' || fmt === 'gcode' || fmt === 'pkg';
@@ -657,6 +660,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
       return { ok: false, verifyFail: true, summary: msg };
     }
   }
+  const auditedGeo = baseGeo, auditedGeneration = d.buildGeneration;
   const exp = await d.loadExport();
   const gcodeMod = await d.loadGcode();
   const meshCont = d.meshCont;
@@ -910,6 +914,9 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         break;
       }
       case 'pkg': {
+        const changed = () => !pkgStart || pkgStart.container !== d.meshCont || pkgStart.tag !== meshContTag()
+          || pkgStart.state !== JSON.stringify(getState()) || baseGeo !== auditedGeo || auditedGeneration !== d.buildGeneration;
+        if (!baseGeo?.index || changed()) throw new Error('设计或网格已变更，请重新导出交付包');
         // 【交付包 v1.0】（2026-10-24 审查"完整交付包"方向首档）：一份 ZIP = 完整设计
         // （design.json，可经「导入设计」恢复=换电脑可复现）+ 水密 STL（needGeo 门+升档
         // 已过）+ manifest 哈希链（尺寸契约/水密审计实测值/模型口径/逐文件 sha256 前 16
@@ -918,6 +925,8 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         const pkgPos = baseGeo!.attributes.position.array as Float32Array;
         const pkgIdx = baseGeo!.index!.array as Uint32Array;
         const pkgNrm = baseGeo!.attributes.normal?.array as Float32Array | undefined;
+        const aPkg = auditMeshIndices(pkgPos, pkgIdx);
+        if (aPkg.openEdges || aPkg.nonManifoldEdges || aPkg.degenTris) throw new Error('当前网格未通过水密审计');
         const pkgScale = meshCont ? meshCont.scale : effMm(s);
         const stlBuf = exp.buildBinarySTL(pkgPos, pkgIdx, pkgScale, pkgNrm);
         const stlBytes = new Uint8Array(stlBuf);
@@ -930,9 +939,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
           const dg = await crypto.subtle.digest('SHA-256', ab);
           return [...new Uint8Array(dg)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
         };
-        const [shaDesign, shaStl] = await Promise.all([sha16(designBytes), sha16(stlBytes)]);
-        const aPkg = auditMeshIndices(pkgPos, pkgIdx);
-        const manifest = {
+        const manifestBase = {
           format: 'tpms-delivery/1.0',
           platform: 'TPMS Explorer v1.3.0',
           savedAt: new Date().toISOString(),
@@ -957,11 +964,15 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
             } : null,
             note: 'metrics=Gibson-Ashby 网格标定口径（gibson-ashby.ts）；inverse-design 文献带口径不同源（差~27%，2026-10-02 勘正在案）',
           },
+          importHint: 'design.json 经工程版工具栏「导入设计」恢复（或打开其中 shareUrl）',
+        };
+        const [shaDesign, shaStl] = await Promise.all([sha16(designBytes), sha16(stlBytes)]);
+        if (changed()) throw new Error('校验期间设计或网格已变更，请重新导出交付包');
+        const manifest = { ...manifestBase,
           files: [
             { name: 'design.json', bytes: designBytes.byteLength, sha256_16: shaDesign },
             { name: `${base}.stl`, bytes: stlBytes.byteLength, sha256_16: shaStl },
           ],
-          importHint: 'design.json 经工程版工具栏「导入设计」恢复（或打开其中 shareUrl）',
         };
         const manifestText = JSON.stringify(manifest, null, 2);
         const zip = exp.buildStoredZip([
@@ -979,7 +990,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         return { ok: false, summary: `未知导出格式：${fmt}` };
     }
     flashToast(`已导出 ${fmt.toUpperCase()}`);
-    d.taskFlow.exportSig = geometryStateKey(s);
+    d.taskFlow.exportSig = pkgStart?.signature ?? geometryStateKey(s);
     d.refreshTaskFlow();
     return { ok: true, filename: exportedFile, summary: `已导出 ${exportedFile}（${fmt.toUpperCase()}）` };
   } catch (err) {

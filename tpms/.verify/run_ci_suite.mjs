@@ -101,7 +101,11 @@ function runStep(name, script) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (extra) tail += `\n[runStep] ${extra}`;
+      if (extra) {
+        const detail = '[runStep] ' + script + ': ' + extra;
+        tail += '\n' + detail;
+        if (!ok) console.error(detail);
+      }
       // 汇总行兼容两种格式："RESULT: X PASS / Y FAIL" 与 "PASS X / Y"
       const m = tail.match(/RESULT:\s*(\d+)\s*PASS\s*\/\s*(\d+)\s*FAIL/) || tail.match(/PASS (\d+) \/ (\d+)/);
       const summary = m ? `${m[1]} PASS / ${m[2]} FAIL` : (ok ? 'exit=0' : `exit=${code ?? 'n/a'}`);

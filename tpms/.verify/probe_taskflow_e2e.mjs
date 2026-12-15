@@ -6,6 +6,7 @@
 // 批五曾因 playwright 逐点往返 ~1.2s/点而绕开，页内派发 576 点亚秒完成。
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -180,8 +181,11 @@ ok('④ manifest 尺寸契约 = 采用契约（periods 3 + 总宽 3×单胞）',
   manifest?.sizeContract?.periods === 3 && Math.abs((manifest?.sizeContract?.totalWidthMm ?? -1) - (adoptWidth ?? -9)) < 0.01
     && Math.abs((manifest?.sizeContract?.cellSizeMm ?? -1) - Number(cellM?.[1] ?? -9)) < 0.01,
   JSON.stringify(manifest?.sizeContract));
-ok('④ manifest 格式与哈希链字段在位',
-  manifest?.format === 'tpms-delivery/1.0' && !!manifest?.files && !!manifest?.meshAudit,
+ok('④ manifest 校验真实 ZIP 字节、哈希和水密三项',
+  manifest?.format === 'tpms-delivery/1.0' && manifest.files?.length === 2
+    && [designEntry, stlEntry].every(name => name && manifest.files.some(f => f.name === name
+      && f.bytes === entries[name].length && f.sha256_16 === createHash('sha256').update(entries[name]).digest('hex').slice(0,16)))
+    && ['openEdges','nonManifoldEdges','degenTris'].every(key => manifest.meshAudit?.[key] === 0),
   JSON.stringify({ format: manifest?.format, files: Object.keys(manifest?.files ?? {}).length }));
 mark('step4-pkg');
 

@@ -3,9 +3,9 @@
 > **中文** · [English](README_EN.md) — English overview: [README_EN.md](README_EN.md)
 
 ![release](https://img.shields.io/badge/release-v1.3.0-2563eb)
-![ci](https://img.shields.io/badge/CI-50%2F50%20gates%C2%B71000%2B%20assertions-16a34a)
+[![CI](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml)
 ![platform](https://img.shields.io/badge/CI%20matrix-Ubuntu%20%C2%B7%20Windows%20%C2%B7%20macOS-8b5cf6)
-![watertight](https://img.shields.io/badge/STL-watertight%20100%25-16a34a)
+[STL 水密与孔隙率基准](BENCHMARKS.md)
 ![license-note](https://img.shields.io/badge/status-独立开源作品-8b5cf6)
 
 ## 🧭 文件导航（我该点开哪个？）
@@ -39,7 +39,7 @@
 
 🚀 **在线即用（零安装）**：[落地页](https://zhaoliuxin926-ux.github.io/tpms-explorer/) ｜ [工程版工作站](https://zhaoliuxin926-ux.github.io/tpms-explorer/platform/) ｜ [Agent 驾驶舱 / CAE 工作台](https://zhaoliuxin926-ux.github.io/tpms-explorer/platform/harness.html) ｜ [教学版](https://zhaoliuxin926-ux.github.io/tpms-explorer/app.html)
 
-🖥️ **一源双端 Electron 桌面应用**（v1.4+）：预编译核心 `tpms-core.bundle.mjs` **零依赖离线运行**（冷启动约 150 ms）；Windows **NSIS 安装包 + 绿色便携 `.zip`** 双分发；自定义图标 · 窗口尺寸/位置记忆 · 拖拽/双击 `.tpmsproj` 打开 · **本机高清 CLI 引擎突破浏览器 128 帽**（拦截卡一键产水密 STL）；安全沙箱 `contextIsolation` + `sandbox` 白名单 IPC。启动：`cd desktop && npm install && npm run desktop:dev`（详见 [QUICKSTART](docs/QUICKSTART.md) 与总控手册 [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md)）。
+🖥️ **一源双端 Electron 桌面应用**（源码预览，需自行构建）：预编译核心 `tpms-core.bundle.mjs` **零依赖离线运行**（冷启动约 150 ms）；Windows **NSIS 安装包 + 绿色便携 `.zip`** 双分发；自定义图标 · 窗口尺寸/位置记忆 · 拖拽/双击 `.tpmsproj` 打开 · **本机高清 CLI 引擎突破浏览器 128 帽**（拦截卡一键产水密 STL）；安全沙箱 `contextIsolation` + `sandbox` 白名单 IPC。启动：`cd desktop && npm install && npm run desktop:dev`（详见 [QUICKSTART](docs/QUICKSTART.md) 与总控手册 [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md)）。
 
 🦴 **三级核心工作台 + 3 分钟场景向导**（骨科支架 / ISO 13314 试样 / 流体换热芯）与 **T4 实测标定对照带**（ABAQUS EXPL 三点 + COMSOL/OpenFOAM 流体双解锚）反哺读数；**仿生骨支架科研闭环**：形态学孔径/壁厚直方图（P50 + 300–800 μm 参考带）· 梯度/异族 CLI 保真透传与 fail-closed · 一键 FEA/CFD 算例包 · Gmsh 质检 · 多曲线 ISO 13314 对比出图。
 
@@ -75,7 +75,7 @@
 | 🐍 脚本复现 | Python(PyVista)/MATLAB 自包含重建脚本，与平台逐点对齐 | parity_math 337/337 |
 | 📦 工业格式导出 | 彩色 GLB（顶点色）+ 3MF（mm 原生/端板元数据/单位声明）+ VTK/VTI | industrial_export_audit 24 断言 |
 | 🌀 三向迂曲度 τ | 26 连通 Dijkstra 几何迂曲度（壳层排除口径）+ Zener 各向异性比 | micro_physics_audit 17 断言 |
-| 🔗 分享与审计 | URL 全量恢复 + **50 道 CI 门禁、1000+ 断言**（三平台矩阵） | state_url_audit 12 + worker_bridge_audit 11；`run_ci_suite` 顶层汇总 50/50 |
+| 🔗 分享与审计 | URL 全量恢复 + **50 道 CI 门禁、1000+ 断言**（三平台矩阵） | state_url_audit 12 + worker_bridge_audit 11；`run_ci_suite` 顶层汇总 50 道（运行结果见 CI） |
 | 🎯 Pareto 多目标前沿 | 骨支架三难权衡（E↑力学×κ↑传质×Sv↑生物活性）可视化：26 族×孔隙率×密度毫秒级解析代理扫描 → 非支配前沿 log-log 散点 → hover 读数 → **点击写回设计参数**；约束过滤（可行子集重算）+ 前沿 CSV 导出 + 双族混合律扫描（E/Sv 凸组合+κ KC 重算）+ **逆设计推荐**（输入目标 E/κ → 可达时给最小超标的达标点、不可达时给最近妥协，top-3 ★愿望点+log10 距离量化） | ml_pareto_audit 16 断言（hybrid b=0/1 退化锚+非支配性+逆设计距离序/fail-closed） |
 | 🤖 自然语言 Agent | **M0-M5 全线打通**：NL → tool calling → schema 拦截（路径狱/越界拒绝）→ CLI 确定性执行；OpenAI 兼容端点（智谱/DeepSeek/LM Studio）+ Anthropic 兼容（智谱 Coding Plan 订阅直抵）+ Ollama + Mock 四 Provider | 43 条中英指令真实模型回归（glm-5.3-flash 满贯 43/43×2 轮 n=2（勿称确定性，含 H 组逆设计意图），6/6 端点×模型矩阵在案）+ llm_provider_selftest 104 断言（GUARD 104，+嵌套必填/正文超时/CLI 会话/工具历史编排/参数卫生红队钉 2026-10-11+指代收窄与推送前复核锚 2026-10-19+E5b 跨批累积预算钉 2026-11-22） |
 | 🏋️ WebGPU 弹塑性大变形 | 全拉格朗日 StVK + J2 径向返回体素 FEM，能量漂移 ≤0.5%（v6.0） | gpu_plasticity_audit 57 断言 |
@@ -120,7 +120,7 @@
 - 单文件版（在线）：GitHub Pages 自动部署，访问站点首页即可。
 - 单文件版（本地）：`docs/index.html` 落地页 → `docs/app.html` 主应用（Three.js 本地 vendor 打包，无构建）——功能冻结于 8 族经典（file:// 双击即玩是其独有交付形态，工程版 dist 不支持 file://）。
 - 工程版：`cd tpms/tpms-platform && npm install && npm run dev` → http://localhost:5173。
-- 已通过多轮审计：`tsc` 0 错 / `vite build` 成功 / 浏览器冒烟 0 报错；`run_ci_suite` 顶层调度 50/50（口径：39 道行为审计 + `ui_jump_check` 快检 + `docs_consistency_check` 文档一致性 + `run_all` UI 聚合 + `harness_ui_check` 驾驶舱 E2E + agent selftest/schema_check/llm_provider_selftest/agent_bridge_audit/llm_driver_selftest 五项 Agent 门 + `guard_audit` 元门 + `strut_exit_audit` 桁架跨出口矩阵门）。
+- 已通过多轮审计：`tsc` 0 错 / `vite build` 成功 / 浏览器冒烟 0 报错；`run_ci_suite` 顶层调度 50 道（运行结果见 CI）（口径：39 道行为审计 + `ui_jump_check` 快检 + `docs_consistency_check` 文档一致性 + `run_all` UI 聚合 + `harness_ui_check` 驾驶舱 E2E + agent selftest/schema_check/llm_provider_selftest/agent_bridge_audit/llm_driver_selftest 五项 Agent 门 + `guard_audit` 元门 + `strut_exit_audit` 桁架跨出口矩阵门）。
 - 快速自检（秒–分级，适合提交前/面试前）：`node tpms/agent/schema_check.mjs --fast`（契约/静态/拒收，GUARD 40）· `node tpms/.verify/docs_consistency_check.mjs`（文档数字一致性 349 断言，GUARD 313）· `node tpms/agent/sync-publish.mjs --check`（博客粘贴版未漂移）；完整几何对拍用无参 `schema_check.mjs`（约 5–10 min）。
 - **60 秒自证（访客/面试官，无需 npm install——以下两门纯 node:fs 零依赖）**：
 
