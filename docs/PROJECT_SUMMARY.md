@@ -1,7 +1,7 @@
-# TPMS Explorer 项目全貌总结（v1.3.0）
+# TPMS Explorer 项目全貌总结（v1.4.0）
 
-> 生成：2026-08-29 ｜ 最近刷新：2026-11-16（Phase 2-5 全链 + FEA/CFD 双标定线收官已入表；v1.0.x 起产品号纪元重置，功能引入仍记「原型期 vN」）｜ **50 道 CI 门禁三平台全绿 · 1000+ 断言** ｜ 曲面族 **26**（24 TPMS + 2 桁架） ｜ Agent 路线 **M0-M5 全线打通**
-> 本文是全仓库文件内容的归纳整理：结构、模块、门禁、文档、版本史与已知边界。逐版本明细见 docs/releases/RELEASE_NOTES_v*.md（18 份）。
+> 生成：2026-08-29 ｜ 最近刷新：2026-12-21（v1.4.0：产品做减法 + 桌面壳 + 工程交付一致性已入表；v1.0.x 起产品号纪元重置，功能引入仍记「原型期 vN」）｜ **50 道 CI 门禁三平台全绿 · 1000+ 断言** ｜ 曲面族 **26**（24 TPMS + 2 桁架） ｜ Agent 路线 **M0-M5 全线打通**
+> 本文是全仓库文件内容的归纳整理：结构、模块、门禁、文档、版本史与已知边界。逐版本明细见 docs/releases/RELEASE_NOTES_v*.md（19 份）。
 
 ---
 
@@ -24,7 +24,7 @@
 │   ├── app.html               ← 单文件教学版（双击即开，8 经典族，无构建）
 │   ├── platform/              ← 工程版构建产物（Vite dist 同步，Pages 部署目标）
 │   ├── WORKFLOW_GUIDE.md      ← 实战指南（37 章（TOC））
-│   ├── releases/              ← RELEASE_NOTES_v*.md ×18（版本发布说明档案）
+│   ├── releases/              ← RELEASE_NOTES_v*.md ×19（版本发布说明档案）
 │   ├── paper/                 ← SoftwareX 投稿包（main.tex + PDF + 导览 + Cover Letter + 清单）
 │   ├── PROJECT_SUMMARY.md     ← 本文件
 │   └── shots/ + vendor/       ← 展示截图 / Three.js 本地包
@@ -144,6 +144,12 @@ Python/MATLAB 重建脚本（与平台逐点对齐）· BibTeX/JSON sidecar。
 - **寿极对抗审查 v3**（4 红队 0C+10M+20m 全修：UI 互斥守卫/tb 量化/GPU 对拍漏列/披露漂移 13+/论文 bibitem ×2）
 - **bugs.md 清欠零挂账**（七件套真修 + 13 条定案披露，历史 368 行归档）
 
+### v1.4.0 增量（2026-11-17~12-21 · 产品做减法 + 桌面壳 + 工程交付一致性）
+
+- **产品做减法与桌面壳**：三级信息架构 + 3 分钟场景向导（M1）；Electron 桌面壳 + 一源双端 runtime-adapter（M3）；零依赖独立打包与双分发包（v1.4-P1 / v1.5-R2）；仿生骨支架科研闭环（v1.4-P2，总控手册见 [docs/OWNER_PLAYBOOK.md](OWNER_PLAYBOOK.md)）；CLI isoGrad / hybrid 透传 + fail-closed（v1.5-R1）。
+- **工程交付一致性三轮**：`tpms/agent/check-delivery.mjs` 离线验收工具（`--report` / `--zip`）；显式尺寸下交付指标一致性（固相分数取统一绕向后体积 ÷ 包络）；外部 STL 容器导出尺度修正（mm/wc = d/π，单一入口 `resolveMmPerWc`）+ 重建绑定 `BuildBinding` + 正式导出快照 `formalSnapshot` + 读数有效性标签；CLI `--physical-scale periods|container`。
+- **新增门禁**（登记在 `ci.yml` Linux 专项步骤，不进 SCHEDULE）：`scale_consistency_check` / `scale_ui_e2e` / `mesh_container_units_check`（49 项）/ `build_binding_e2e`（13 例）/ `export_snapshot_e2e`（14 例）/ `check_delivery_test`（78 项）/ `delivery_zip_e2e`（8 例）。
+
 ## 五、门禁体系（50 项，run_ci_suite.mjs 调度，三平台矩阵）
 
 入口：`cd tpms/tpms-platform && npm run test:all`（本机 6-10 分钟）。构成 = 39 道行为审计（含 experimental_fit 实验曲线反演 + conformal_fill 保形填充）
@@ -157,7 +163,7 @@ schema_check 113（GUARD 98，含 README 门数防漂移守卫）；gcode 32（�
 
 - **README.md / README_EN.md**：定位 + 文件导航 + 特性矩阵（50 门徽章 1000+）+ LEARNING_PATH 入口
 - **WORKFLOW_GUIDE.md**：37 章（TOC）实战指南（几何→分形/逆向→FEA/DICOM/G-code→弹塑性/孪生→v7 生成式五件套）
-- **docs/releases/RELEASE_NOTES_v*.md**：18 份版本发布说明
+- **docs/releases/RELEASE_NOTES_v*.md**：19 份版本发布说明
 - **BENCHMARKS.md**：26 族 × R{48,96} 可产性/偏差/耗时公开矩阵（复跑约 10-20 分钟，确定性）
 - **paper/**：SoftwareX 投稿包（已对齐 v8.0；pdflatex 0 错误）
 - **agent_memory/**：context / progress / bugs 三件套 + archive

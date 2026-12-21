@@ -20,7 +20,7 @@ self.onmessage = (ev: MessageEvent) => {
       (self as unknown as Worker).postMessage({ ok: true, id, progress: frac });
     });
     (self as unknown as Worker).postMessage(
-      { ok: true, id, sdf: r.sdf, domain: r.domain, check: r.check, volumePhys: r.volumePhys },
+      { ok: true, id, sdf: r.sdf, domain: r.domain, check: r.check, volumePhys: r.volumePhys, hash: r.hash },
       [r.sdf.buffer],
     );
   } catch (e) {

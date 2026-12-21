@@ -4,7 +4,7 @@
  */
 
 import * as THREE from 'three';
-import { DISPLAY_SCALE, wcToMmFactor } from '../core/units';
+import { DISPLAY_SCALE } from '../core/units';
 
 const MARKER_COLOR = 0xff3366;
 const LINE_COLOR = 0xff3366;
@@ -14,7 +14,8 @@ export class CaliperTool {
   private camera: THREE.Camera;
   private scene: THREE.Scene;
   private targetMesh: THREE.Mesh | null;
-  private cellSize: number;
+  /** 生效 wc→mm 因子（units.resolveMmPerWc：外部容器 = domain.scale/π，内建容器 = 显式总宽或 legacy） */
+  private mmPerWc: number;
   private points: THREE.Vector3[] = [];
   private markers: THREE.Mesh[] = [];
   private line: THREE.Line | null = null;
@@ -27,13 +28,13 @@ export class CaliperTool {
     camera: THREE.Camera,
     scene: THREE.Scene,
     targetMesh: THREE.Mesh | null,
-    cellSize: number,
+    mmPerWc: number,
   ) {
     this.renderer = renderer;
     this.camera = camera;
     this.scene = scene;
     this.targetMesh = targetMesh;
-    this.cellSize = cellSize;
+    this.mmPerWc = mmPerWc;
     this.onClickBound = this.onClick.bind(this);
   }
 
@@ -86,8 +87,9 @@ export class CaliperTool {
       const mid = new THREE.Vector3()
         .addVectors(this.points[0], this.points[1])
         .multiplyScalar(0.5);
-      // 世界距离 → wc 距离（÷显示缩放）→ 物理 mm（× cellSize/(2π)，1 period = 1 mm）
-      const mm = (dist / DISPLAY_SCALE) * wcToMmFactor(this.cellSize);
+      // 世界距离 → wc 距离（÷显示缩放）→ 物理 mm（× 生效 wc→mm 因子）。
+      // 【2026-12-20 第三轮】此前恒乘 wcToMmFactor(cellSize)（每周期 1 mm）：显式总宽 ≠ 周期数与外部容器下读数都错。
+      const mm = (dist / DISPLAY_SCALE) * this.mmPerWc;
       this.label = this.createLabel(`${mm.toFixed(3)} mm`, mid);
       this.label.renderOrder = 1002;
       this.scene.add(this.label);

@@ -367,12 +367,18 @@ try {
 
     const t0H4 = Date.now();
     await safeClick(page, '#sim-btn-levelset');
+    // 预算 300 s（2026-12-21 重标定：工位机基线 22.5 s；GitHub Windows 托管机实测 59~152 s 且逐轮波动，
+    // 旧预算 150 s 在 152.2 s 那轮被判负；驾驶舱侧桥请求超时同步放宽到 180 s）
     const lsDone = await page.waitForFunction(() =>
       (document.getElementById('sim-live-tag')?.textContent ?? '').includes('levelset 完成')
       && (document.getElementById('sim-live-grid')?.textContent ?? '').includes('已更新视口'),
-    null, { timeout: 150000, polling: 300 }).then(() => true).catch(() => false);
+    null, { timeout: 300000, polling: 300 }).then(() => true).catch(() => false);
     ok(`H4 Hamilton-Jacobi 水平集拓扑优化完成演化并写回 3D 视口曲面（实际 ${((Date.now() - t0H4) / 1000).toFixed(1)}s）`, lsDone);
-    warnSlow('H4', t0H4, 150000);
+    if (!lsDone) {
+      const live = await page.evaluate(() => ['sim-live-tag', 'sim-live-grid'].map((id) => `${id}=${(document.getElementById(id)?.textContent ?? '').trim().slice(0, 120)}`).join(' | ')).catch(() => 'n/a');
+      console.log(`  [H4 落证] ${live}`);
+    }
+    warnSlow('H4', t0H4, 300000);
 
     const t0H5 = Date.now();
     await page.evaluate(() => {
@@ -380,12 +386,17 @@ try {
       input.value = '全自动设计 E>=3 GPa 且 κ>=2e-9 m2 的骨支架并生成仿真报告';
       document.getElementById('send-btn')?.click();
     });
+    // 预算 480 s（2026-12-21 重标定：工位机基线 14.2 s；流水线逐候选验收在慢 runner 上串行变慢，旧预算 240 s 在 Windows 托管机触顶）
     const pipeDone = await page.waitForFunction(() =>
       (document.getElementById('stream')?.textContent ?? '').includes('已完成端到端自治仿真流水线')
       && (document.getElementById('filelist')?.textContent ?? '').includes('.md'),
-    null, { timeout: 240000, polling: 400 }).then(() => true).catch(() => false);
+    null, { timeout: 480000, polling: 400 }).then(() => true).catch(() => false);
     ok(`H5 对话栏触发展开端到端自治流水线并自动导出 .md 工程验收报告（实际 ${((Date.now() - t0H5) / 1000).toFixed(1)}s）`, pipeDone);
-    warnSlow('H5', t0H5, 240000);
+    if (!pipeDone) {
+      const tail = await page.evaluate(() => (document.getElementById('stream')?.textContent ?? '').trim().slice(-400)).catch(() => 'n/a');
+      console.log(`  [H5 落证] stream 末尾：${tail.replace(/\s+/g, ' ')}`);
+    }
+    warnSlow('H5', t0H5, 480000);
 
     await page.click('.tab[data-pane="pexp"]');
     await page.waitForSelector('#exp-btn-report-json', { timeout: 5000 });

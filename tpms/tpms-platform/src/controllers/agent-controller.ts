@@ -20,13 +20,13 @@ import {
   createBrowserProvider, loadAgentCfg, saveAgentCfg, getByoKey, setByoKey,
   BrowserLlmError, DEFAULT_ENDPOINTS, DEFAULT_MODELS,
 } from '../core/llm-provider-browser';
-import { ensureExportGradeGeometry, voxelUnsupportedReasons, handleExportInner } from './export-controller';
+import { ensureExportGradeGeometry, voxelUnsupportedReasons, handleExportInner, formalSnapshot } from './export-controller';
 import { updateBadges } from '../ui-helpers';
 import { BASE_MODULUS, computePhysicsMetrics, estimateAnisotropicStiffness, BASE_YIELD_STRENGTH } from '../physics/gibson-ashby';
 import { getTpmsFunction } from '../core/tpms-functions';
 import { auditMeshIndices } from '../core/mesh-audit';
 import { effMm, effWidthMm, geometryStateKey, buildRequestKey } from '../core/state-helpers';
-import { DISPLAY_SCALE, hdResolution } from '../core/units';
+import { DISPLAY_SCALE, hdResolution, resolveMmPerWc } from '../core/units';
 import { analyzeTortuosity3D } from '../physics/tortuosity';
 import { computeCrush, computeModal } from '../physics/impact-energy';
 import { buildSurface } from '../geometry/surface-nets';
@@ -218,19 +218,20 @@ async function nlDoExport(fmt: 'stl' | '3mf', nameOverride?: string): Promise<vo
   const { exportBinarySTL, export3MF } = await D().loadExport();
   const sNow = getState();
   const base = nameOverride?.replace(/\.(stl|3mf)$/i, '') ?? `tpms-${sNow.type}-p${sNow.porosity}`;
-  if (!baseGeo) throw new Error('几何尚未就绪');
-  // 网格交付门（2026-10-24 审查 #7 连带）：NL 助手导出与导出中心同口径——非水密不交付
-  const aNL = auditMeshIndices(baseGeo.attributes.position.array as Float32Array, baseGeo.index!.array as Uint32Array);
-  if (aNL.openEdges !== 0 || aNL.nonManifoldEdges !== 0 || aNL.degenTris !== 0) {
-    throw new Error(`网格未通过水密审计（开放边=${aNL.openEdges} 非流形边=${aNL.nonManifoldEdges} 退化面=${aNL.degenTris}）——不导出（与 CLI/导出中心同口径）。建议：预览档分辨率有限，可提高分辨率后重试，或降低周期数/孔隙率后重试`);
+  // 【2026-12-20 第三轮 T3】NL 助手导出与导出中心同一正式快照（显示档定案帧 → 交付门审计 → 升档重试再审）；
+  // 此前直接取画面帧审计、不升档也不重建（预览 / L2 帧都可能被交付），与导出中心不是同一套规则
+  const r = await formalSnapshot(sNow);
+  if (!r.ok) throw new Error(r.summary);
+  const { snap } = r;
+  if (!snap.auditPassed) {
+    throw new Error(`网格未通过水密审计（开放边=${snap.audit.openEdges} 非流形边=${snap.audit.nonManifoldEdges} 退化面=${snap.audit.degenTris}）——不导出（与 CLI/导出中心同口径，已含 32 格/周期升档重试）。建议：降低周期数/孔隙率后重试`);
   }
-  const pos = baseGeo!.attributes.position.array as Float32Array;
-  const idx = baseGeo!.index!.array as Uint32Array;
-  const mc = D().meshCont;
-  const scale = mc ? mc.scale : effMm(sNow);
-  if (fmt === 'stl') exportBinarySTL(pos, idx, `${base}.stl`, scale);
-  else export3MF(pos, idx, `${base}.3mf`, scale, { configName: base, porosity: sNow.porosity, endplateMm: sNow.endplateMm, structureMode: sNow.structureMode });
-  nlAppend(`助手：已导出 ${base}.${fmt} ✓`);
+  if (snap.stale()) throw new Error('设计或几何已变更，请重新导出');
+  // wc→mm 因子取自快照帧（外部容器 = domain.scale/π；此前直接乘 domain.scale，20 mm 容器导出成 63 mm）
+  const scale = snap.frame.mmPerWc ?? resolveMmPerWc(sNow.cellSize, sNow.specimenSizeMm, snap.container?.scale);
+  if (fmt === 'stl') exportBinarySTL(snap.positions, snap.indices, `${base}.stl`, scale);
+  else export3MF(snap.positions, snap.indices, `${base}.3mf`, scale, { configName: base, porosity: sNow.porosity, endplateMm: sNow.endplateMm, structureMode: sNow.structureMode });
+  nlAppend(`助手：已导出 ${base}.${fmt} ✓（R${snap.frame.resolution}，交付门审计通过）`);
 }
 
 /** 重建完成后若挂起 NL 导出则执行（缓存路径与 worker 路径都会调用） */

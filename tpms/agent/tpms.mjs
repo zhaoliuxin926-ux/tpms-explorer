@@ -184,22 +184,25 @@ function solveIsoAnalytic(core, type, target, W, isoGrad = null) {
  * 已知物理边界（实测登记）：R48 网格对 iso 的响应含不可约非线性（顶点投影
  * 混沌敏感性），单轮后 diamond ~5pp / gyroid ~2pp；R96 ≤0.1pp。
  */
-function solveExactPorosity(core, type, pf, R, buildOnce, isoGrad = null) {
+function solveExactPorosity(core, type, pf, R, buildOnce, isoGrad = null, correctionThreshold = 0.005) {
   const W = core.getDefaultWeights(type);
   _lcg = 0x9e3779b9; // 每次求解重置种子：确定性
   const { iso, slope, band } = solveIsoAnalytic(core, type, pf, W, isoGrad);
   const [bLo, bHi] = band ?? [-1.6, 1.6];
+  // 割线校正的反馈量走 core.correctionFeedback（2026-12-20）：闭合网格用统一绕向后的体积（与导出 STL
+  // 同源），非闭合网格保持定向前口径——后者的体积不可信、基线结局是不交付，不因口径切换改写（否则
+  // lidinoid/dg R48 会由拒产变为交付偏离目标 6–16pp 的网格、dd R48 由可产变拒产）
   let cur = iso;
   let res = buildOnce(cur);
-  let est = res.porosityEstimate;
+  let est = core.correctionFeedback(res);
   const trace = [{ iso: cur, est }];
-  if (Math.abs(est - pf) > 0.005 && Number.isFinite(slope) && Math.abs(slope) > 1e-6) {
+  if (Math.abs(est - pf) > correctionThreshold && Number.isFinite(slope) && Math.abs(slope) > 1e-6) {
     let next = cur + (pf - est) / slope;
     next = Math.max(bLo, Math.min(bHi, next - cur > 0.35 ? cur + 0.35 : next < cur - 0.35 ? cur - 0.35 : next));
     const res2 = buildOnce(next);
     // 低分辨率下网格损耗因子随 iso 漂移，割线可能过冲——变差则回退直出
-    if (Math.abs(res2.porosityEstimate - pf) < Math.abs(est - pf)) {
-      res = res2; est = res2.porosityEstimate;
+    if (Math.abs(core.correctionFeedback(res2) - pf) < Math.abs(est - pf)) {
+      res = res2; est = core.correctionFeedback(res2);
       trace.push({ iso: next, est });
       cur = next;
     }
@@ -504,6 +507,18 @@ function cmdSolve(a, json) {
   console.log(`  STL 已写入   ${outFile}（${(stl.byteLength / 1024).toFixed(1)} KB）`);
 }
 
+// 【2026-12-21 补做批】外部容器产物（slice 层切 / mesh --cfd-polyMesh）的物理尺度口径：显式开关。
+// 默认 periods = 既有约定「voxel 域全宽 = periods mm」，既有求解输入不变；container = 容器原文件毫米尺度
+//（wc 域全宽 2d，与同命令 STL 及平台层切预览同口径）。不传与显式 periods 等价；没有 --container-mesh 时拒绝。
+function parsePhysicalScale(a, hasContainer, usage) {
+  const raw = a['physical-scale'];
+  if (raw === undefined) return 'periods';
+  const v = String(raw);
+  if (!['periods', 'container'].includes(v)) die('--physical-scale 须为 periods|container', usage);
+  if (!hasContainer) die('--physical-scale 仅与 --container-mesh 组合使用（内建容器的 mm 口径 = 周期数 / --specimen-size）', usage);
+  return v;
+}
+
 function cmdMesh(a, json) {
   const usage = '用法: node tpms.mjs mesh --type <曲面> --porosity <0~1|百分数> [--periods 6] [--resolution 64] [--container cube|cylinder] [--mode solid_network|shell|gradient_shell] [--porosity-solver exact|legacy] [--specimen-size <总宽mm，默认=periods>] [--out 文件.stl] [--json]（注: 官方容差矩阵标定域 k≤5；k=6 非标定域，薄壁族建议 --periods ≤5；径向双族分区: --region-inner <族> [--region-r 0.55] [--region-blend 0.15]）';
   if (a._.length) die(`多余的位置参数 "${a._.join(' ')}"`, usage);
@@ -605,6 +620,7 @@ function cmdMesh(a, json) {
     meshDomain = mr.domain;
     params.containerMeshSdf = mr.sdf;
     params.containerVolumePhys = mr.volumePhys; // 孔隙率分母唯一定义源（容器口径专项）
+    params.containerMmPerPhys = mr.domain.scale; // 容器原始尺度 mm/phys：面积/包络/固相体积按 d/π 换算（第三轮，缺失即 fail-closed）
     params.containerBlend = a['container-blend'] !== undefined ? Number(a['container-blend']) : 0;
     if (!Number.isFinite(params.containerBlend) || params.containerBlend < 0 || params.containerBlend > 1) {
       die('--container-blend 须 0 ≤ h ≤ 1（>1 会全域实体化，红队 A MINOR-3 域校验）', usage);
@@ -622,6 +638,7 @@ function cmdMesh(a, json) {
     die('--flow-axis 仅与 --cfd-polyMesh 组合使用', usage);
   if (flowAxisS !== undefined && !['x', 'y', 'z'].includes(flowAxisS))
     die(`--flow-axis 须 x|y|z（收到 "${flowAxisS}"）`, usage);
+  const psMode = parsePhysicalScale(a, !!meshDomain, usage);
   // 尺寸契约定界（2026-10-24 审查 #1）：显式总宽仅支持标准 wc 域路径；radial-grad/region
   // （归一域 MT 管线）与 container-mesh/cfd（容器固有毫米尺度）的尺度统一未完成——
   // 显式给出即拒绝，不传保持旧行为（绝不静默忽略或错缩放）
@@ -692,59 +709,13 @@ function cmdMesh(a, json) {
         radialMtSignedVolume: Math.sign(vol6),
       };
     } else if (regionM) {
-      // 径向双族分区：MT 提取管线（radial-grad 先例 1:1）——两族零面在过渡带拓扑重组处
-      // 是 surface-nets 结构性非流形（2026-09-17 实测 nm 20~52 与 blend 无关），MT 的 cell
-      // corner 二值化免疫之（radial 三轮实测定案同机理）。立方域裁剪（|X|,|Y|,|Z| − rb）
-      // 半格内移同 radial clip 语义：等值面完全落域内，MT 网格闭合。
-      const rS = regionM.rSplit, bl = regionM.blend, invKP = 1 / (periods * Math.PI);
-      const rb = 1 - 0.5 / resolution;
-      const fA = core.getTpmsFunction(type);
-      const fB = core.getTpmsFunction(regionM.innerType);
-      const wts = params.weights;
-      const field = (X, Y, Z) => {
-        const s = core.regionWeight(Math.hypot(X, Y), rS, bl);
-        // 归一化物理坐标 → 度规坐标 mx=wc·k（各族场以度规坐标求值）
-        const mx = X / invKP, my = Y / invKP, mz = Z / invKP;
-        const v = s * fA(mx, my, mz, wts) + (1 - s) * fB(mx, my, mz, wts);
-        return Math.max(v, Math.abs(X) - rb, Math.abs(Y) - rb, Math.abs(Z) - rb);
-      };
-      const mt = core.marchingTetrahedra(field, resolution);
-      // 顶点量化焊接 + 自环过滤（radial MT 分支同款，δ=1e-6）
-      {
-        const Pm = mt.positions, D = 1e6;
-        const weldMap = new Map();
-        const remap = new Int32Array(Pm.length / 3);
-        let wCount = 0;
-        for (let v = 0; v < remap.length; v++) {
-          const k = Math.round(Pm[v * 3] * D) + ',' + Math.round(Pm[v * 3 + 1] * D) + ',' + Math.round(Pm[v * 3 + 2] * D);
-          let id = weldMap.get(k);
-          if (id === undefined) { id = wCount++; weldMap.set(k, id); }
-          remap[v] = id;
-        }
-        const keep = [];
-        for (let t = 0; t < mt.indices.length; t += 3) {
-          const a = remap[mt.indices[t]], b = remap[mt.indices[t + 1]], c = remap[mt.indices[t + 2]];
-          if (a === b || b === c || a === c) continue;
-          keep.push(mt.indices[t], mt.indices[t + 1], mt.indices[t + 2]);
-        }
-        mt.indices = Uint32Array.from(keep);
-        mt.triCount = keep.length / 3;
-      }
-      let vol6 = 0;
-      const Pp = mt.positions, Ii = mt.indices;
-      for (let t = 0; t < Ii.length; t += 3) {
-        const i0 = Ii[t] * 3, i1 = Ii[t + 1] * 3, i2 = Ii[t + 2] * 3;
-        vol6 += Pp[i0] * (Pp[i1 + 1] * Pp[i2 + 2] - Pp[i1 + 2] * Pp[i2 + 1])
-          + Pp[i0 + 1] * (Pp[i1 + 2] * Pp[i2] - Pp[i1] * Pp[i2 + 2])
-          + Pp[i0 + 2] * (Pp[i1] * Pp[i2 + 1] - Pp[i1 + 1] * Pp[i2]);
-      }
-      const volN = Math.abs(vol6) / 6;
+      const mesh = core.buildRegionMesh(type, regionM.innerType, regionM.rSplit, regionM.blend, periods, resolution);
       res = {
-        positions: mt.positions, indices: mt.indices, normals: mt.normals, triCount: mt.triCount,
-        // 立方包络（归一域 [-1,1]³ 体积 8）；孔隙率=1−固相/包络
-        porosityEstimate: Math.max(0, Math.min(1, 1 - volN / 8)),
+        positions: mesh.positions, indices: mesh.indices, normals: mesh.normals, triCount: mesh.triCount,
+        porosityEstimate: mesh.porosity,
         isoUsed: 0,
-        regionMtSignedVolume: Math.sign(vol6),
+        regionMtSignedVolume: mesh.signedVolumeSign,
+        regionScaleMm: mesh.scaleMm,
       };
     } else if (solver === 'exact') {
       const buildOnce = (iso) => {
@@ -778,6 +749,9 @@ function cmdMesh(a, json) {
   if (Math.abs(porEst - pf) > 0.02) {
     warnings.push(`实测孔隙率 ${(porEst * 100).toFixed(1)}% 偏离目标 ${(pf * 100).toFixed(0)}% 达 ${(Math.abs(porEst - pf) * 100).toFixed(1)}pp（该参数组合物理/分辨率受限，交付物如实反映实测值）`);
   }
+  // STL 顶点换算因子（wc → mm）：外部容器 = domain.scale/π（wc = phys × π）。【2026-12-20 第三轮】此前直接乘
+  // domain.scale（= d），20 mm 立方壳导出成约 63 mm；JSON 的 scaleMmPerWc 也误报成 periods/(2π)。
+  const scale = regionM ? res.regionScaleMm : radialM ? periods / 2 : (meshDomain ? core.containerMmPerWc(meshDomain.scale) : core.wcToMmFactorByWidth(specimenSizeMm));
   const out = {
     command: 'mesh', type, porosity: pf, periods, resolution, container, mode,
     warnings,
@@ -785,11 +759,25 @@ function cmdMesh(a, json) {
     isoUsed: res.isoUsed,
     porosityEstimate: porEst,
     porosityDeviation: Math.abs(porEst - pf),
-    envelopeVolume: res.envelopeVolume, // 表观体积（cube/cylinder 解析包络；C5=容器散度体积——口径专项
+    envelopeVolume: res.envelopeVolume, // 表观体积（cube/cylinder 解析包络；外部容器 = volumePhys × domain.scale³）
+    surfaceAreaMm2: res.surfaceArea, // 【2026-12-20 第三轮】网格表面积 mm²（wc² × 因子²；外部容器因子 = domain.scale/π）
+    svRatioPerMm: res.svRatio,       // 比表面积 A / V包络（mm⁻¹）
     audit, watertight,
     lastAuditCounts: audit,
     solver, porosityTrace: porTrace,
-    scaleMmPerWc: core.wcToMmFactor(periods),
+    scaleMmPerWc: (radialM || regionM) ? core.wcToMmFactor(periods) : scale,
+    ...(regionM ? { scaleMmPerNormalizedUnit: res.regionScaleMm } : {}),
+    // 【2026-12-20 第三轮】外部容器追溯：原文件毫米尺度、外形、中心、体积与指纹（容器有固有尺度，不套周期数口径）
+    ...(meshDomain ? {
+      container: {
+        source: 'external-stl', file: String(a['container-mesh']),
+        mmPerPhys: meshDomain.scale, mmPerWc: scale,
+        domainWidthMm: 2 * Math.PI * scale, cellSizeMm: 2 * Math.PI * scale / periods,
+        extentsMm: meshDomain.extentsMm, centerMm: [meshDomain.cx, meshDomain.cy, meshDomain.cz],
+        volumePhys: mr.volumePhys, volumeMm3: res.envelopeVolume, fingerprint: mr.hash,
+        note: '几何按容器原文件毫米尺度导出（mm/wc = domain.scale/π）；容器中心偏移不参与归一化几何；包络体积 = 容器封闭体积',
+      },
+    } : {}),
     // 尺寸契约披露（2026-10-24 审查 #1）：总宽真源+派生单胞（radial/容器路径的 STL 尺度
     // 走各自固有口径，不套用本组字段——显式 --specimen-size 已在参数层与其互斥）
     ...(!radialM && !meshDomain ? { specimenSizeMm, cellSizeMm: +(specimenSizeMm / periods).toFixed(6) } : {}),
@@ -817,7 +805,9 @@ function cmdMesh(a, json) {
       thickness: 1.0, targetPorosity: pf, iso: 0, customFormula: '',
       containerSdf: mr.sdf,
     }, resolution);
-    const pm = core.buildOpenfoamPolyMesh(vox, periods, {
+    // 【2026-12-21 补做批】--physical-scale container 时域全宽 = 2d（容器原文件毫米尺度），否则 periods mm（既有约定）
+    const polyWidthMm = psMode === 'container' ? 2 * meshDomain.scale : periods;
+    const pm = core.buildOpenfoamPolyMesh(vox, polyWidthMm, {
       fourPatch: true,
       flowAxis: { x: 0, y: 1, z: 2 }[flowAxisS],
     });
@@ -845,7 +835,20 @@ function cmdMesh(a, json) {
       fluidCells: pm.stats.cells, internalFaces: pm.stats.internalFaces,
       boundaryFaces: pm.stats.boundaryFaces, patches: pm.stats.patches,
       flowAxis: flowAxisS, flowRateM3s: flowRate, nu: nuM,
-      note: '流体域=容器内∩非固相（体素口径）；物理尺度 = voxel 域全宽 periods mm（容器最长轴 0.95×periods）；'
+      // 【2026-12-20 第三轮】尺度来源披露：polyMesh 默认保持既有约定「voxel 域全宽 = periods mm」（兼容路径，默认
+      // 物理域未改）；而同命令的 STL 已按容器原文件毫米尺度导出——两者物理尺度可能不同，显式列出。
+      // 【2026-12-21 补做批】--physical-scale container 切到容器原文件尺度（与同命令 STL 相同）
+      physicalScale: {
+        source: psMode === 'container' ? 'external-stl-container' : 'periods-convention', unit: 'mm', domainWidthMm: polyWidthMm, voxelSizeMm: polyWidthMm / resolution,
+        containerLongestAxisMm: 0.95 * polyWidthMm,
+        containerOriginal: { extentsMm: meshDomain.extentsMm, domainWidthMm: 2 * meshDomain.scale, stlMmPerWc: scale },
+        note: psMode === 'container'
+          ? 'polyMesh 点坐标单位为 mm（与 case 模板的 mm 单位制自洽，非 m）；本尺度 = 容器原文件毫米尺度（--physical-scale container），与同命令 STL 相同'
+          : 'polyMesh 点坐标单位为 mm（与 case 模板的 mm 单位制自洽，非 m）；本尺度与同命令 STL（容器原文件毫米）不同属已知差异——需要一致时加 --physical-scale container',
+      },
+      note: '流体域=容器内∩非固相（体素口径）；物理尺度 = ' + (psMode === 'container'
+        ? '容器原文件毫米尺度（wc 域全宽 2d mm；容器最长轴 0.95×2d = 原文件最长轴）'
+        : 'voxel 域全宽 periods mm（容器最长轴 0.95×periods）')
         + 'zip 含可运行 case 模板（0/{U,p,C}+system+README——SIMPLE 稳态/WSS 预埋/两流量点渗透率见 README）',
     };
   }
@@ -864,8 +867,7 @@ function cmdMesh(a, json) {
     process.exit(3);
   }
   // 尺寸契约：标准 wc 域路径按总宽缩放（默认=periods 时与旧 wcToMmFactor(periods) 逐位一致）；
-  // radial/容器路径有固有尺度（组合已在参数层显式拒绝，不达此处）
-  const scale = radialM ? periods / 2 : (meshDomain ? meshDomain.scale : core.wcToMmFactorByWidth(specimenSizeMm));
+  // radial/region/容器路径有固有尺度（组合已在参数层显式拒绝，不达此处）
   const stl = core.buildBinarySTL(res.positions, res.indices, scale, res.normals);
   writeFileSync(outFile, Buffer.from(stl));
   out.file = outFile;
@@ -880,6 +882,10 @@ function cmdMesh(a, json) {
   if (Math.abs(porEst - pf) > 0.02) console.log(`  ⚠ 偏差 >2pp：该参数组合物理/分辨率受限（JSON warnings 字段同源披露）；可尝试 --porosity-solver legacy（不同工况互有胜负）或提高 --resolution（上限 128）`);
   console.log(`  水密自检     开放边=${audit.openEdges} 非流形=${audit.nonManifoldEdges} 退化面=${audit.degenTris} → 通过（索引空间定向观测 misoriented=${audit.misorientedEdges}）`);
   console.log(`  STL 已写入   ${outFile}（${(stl.byteLength / 1024).toFixed(1)} KB，单位 mm，${scale.toFixed(4)} mm/wc）`);
+  if (meshDomain) {
+    const c = out.container;
+    console.log(`  外部容器     ${c.file}：外形 ${c.extentsMm.map((v) => v.toFixed(3)).join(' × ')} mm，容器体积 ${c.volumeMm3.toFixed(3)} mm³（原文件毫米尺度；wc 域全宽 ${c.domainWidthMm.toFixed(4)} mm，单胞 ${c.cellSizeMm.toFixed(4)} mm）`);
+  }
 }
 
 
@@ -943,6 +949,8 @@ function cmdVerify(core, a, json) {
     }
   }
 
+  const tol = design.tolerance === undefined ? 0.01 : design.tolerance;
+  if (!Number.isFinite(tol) || tol <= 0 || tol > 0.2) paramErrors.push('tolerance 须为 0 < t ≤ 0.2 的数字');
   if (paramErrors.length) {
     const out = { command: 'verify', design: designPath, verdict: 'fail', stage: 'parameter', paramErrors };
     if (json) console.log(JSON.stringify(out, null, 2));
@@ -954,7 +962,7 @@ function cmdVerify(core, a, json) {
   // 【2026-09-12】R128 档位扩容补漏：LADDER 与钳制上限 96→128（此前 mesh/solve 开放 R128
   // 而 verify 仍钳 96——fcks R120 梯外修复被静默降回 96 的根因）
   const LADDER = [48, 64, 96, 128];
-  const tol = design.tolerance ?? 0.01;
+  const effectiveTolerance = Math.max(tol, 0.03);
   let R = Number.isInteger(design.resolution) ? design.resolution : 64;
   if (R < 48) R = 48;
   if (R > 128) R = 128;
@@ -975,8 +983,9 @@ function cmdVerify(core, a, json) {
   const { iso: isoStar, slope: slopeAnalytic } = solveIsoAnalytic(core, type, pf, W, isoGradD);
 
   for (let round = 1; round <= maxRounds; round++) {
-    const attempt = { round, resolution: R, iso: iso === null ? null : +iso.toFixed(4), checks: {} };
     iso = iso === null ? isoStar : iso;
+    const attempt = { round, resolution: R, iso: +iso.toFixed(4), checks: {} };
+    attempts.push(attempt);
 
     core.globalBufferPool.reset();
     let built = null, buildErr = null;
@@ -991,8 +1000,8 @@ function cmdVerify(core, a, json) {
     } catch (e) { buildErr = String(e?.message ?? e); }
     if (buildErr || !built?.positions) {
       attempt.checks.build = { pass: false, detail: buildErr ?? 'empty' };
-      attempts.push(attempt);
       finalStage = 'build';
+      if (round === maxRounds) break;
       const nextR = nextLadder(R);
       if (nextR) { R = nextR; continue; }
       break;
@@ -1006,8 +1015,8 @@ function cmdVerify(core, a, json) {
     // 检查 2：水密（失败修复策略：升分辨率）
     attempt.checks.water_tightness = { pass: wt, open: audit.openEdges, nm: audit.nonManifoldEdges, degen: audit.degenTris, misoriented: audit.misorientedEdges };
     if (!wt) {
-      attempts.push(attempt);
       finalStage = 'water_tightness';
+      if (round === maxRounds) break;
       const nextR = nextLadder(R);
       if (nextR) { R = nextR; continue; }
       break;
@@ -1015,9 +1024,13 @@ function cmdVerify(core, a, json) {
 
     // 检查 3：孔隙率偏差（失败修复策略：解析斜率割线一步，再不行升分辨率）
     const dev = Math.abs(est - pf);
-    attempt.checks.porosity_deviation = { pass: dev <= Math.max(tol, 0.03), deviation: +dev.toFixed(4) };
-    attempts.push(attempt);
-    if (dev > Math.max(tol, 0.03)) {
+    const withinRequestedTolerance = Number.isFinite(dev) && dev <= tol;
+    const pass = Number.isFinite(dev) && dev <= effectiveTolerance;
+    attempt.checks.porosity_deviation = { pass, deviation: Number.isFinite(dev) ? dev : null,
+      requestedTolerance: tol, effectiveTolerance, withinRequestedTolerance };
+    if (!pass) {
+      finalStage = 'porosity_deviation';
+      if (round === maxRounds) break;
       // 修复策略（A2 实测口径）：升分辨率优先（R96 割线后 Diamond 0.13pp）；已达 96 才用割线微调
       const nextR = nextLadder(R);
       if (nextR) { R = nextR; continue; }
@@ -1026,7 +1039,7 @@ function cmdVerify(core, a, json) {
         iso += step;
         continue;
       }
-      finalStage = 'porosity_deviation'; break; // 红队 C C-5
+      break;
     }
 
     // 检查 4：物理合理性（E* ∈ (0, 基体模量)）
@@ -1034,7 +1047,6 @@ function cmdVerify(core, a, json) {
     const eStar = E_Es * (core.BASE_MODULUS[material] || 110);
     const physicsOk = eStar > 0 && eStar < (core.BASE_MODULUS[material] || 110);
     attempt.checks.physics_range = { pass: physicsOk, youngsModulusGPa: +eStar.toFixed(3) };
-    attempts.push(attempt);
     if (!physicsOk) { finalStage = 'physics_range'; break; }
 
     verdict = 'pass';
@@ -1070,6 +1082,8 @@ function cmdVerify(core, a, json) {
     if (json) { console.log(JSON.stringify(out, null, 2)); return; }
     console.log(`verify PASS（${attempts.length} 轮，R=${R}）→ ${outFile}`);
     console.log(`  实测孔隙率 ${(est * 100).toFixed(2)}% | 三角 ${res.triCount} | 水密三硬指标全零`);
+    const porosityCheck = attempts.at(-1).checks.porosity_deviation;
+    if (!porosityCheck.withinRequestedTolerance) console.log('  注意：通过 3pp 判定下限，但未达到请求的孔隙率容差。');
     return;
   }
   out.finalStage = finalStage;
@@ -1091,6 +1105,140 @@ function cmdVerify(core, a, json) {
 // 离散表示，双口径并列披露；力学预测为 Gibson-Ashby 解析工程口径（非 FEA），文献带对比如实引用系数。
 
 const POISSON_BY_MATERIAL = { tc4: 0.34, polymer: 0.4, thermal: 0.3 }; // 基体泊松比（工程常数，INP *ELASTIC 用）
+
+// ── 场景报告 v2 力学指标描述（2026-12-19 工程交付验收批）──
+// 数值一律由 core.gibsonAshby / core.plateauStress 计算；本处只负责语义（哪个量、哪种模型、
+// 适用域、来源），JSON 与 Markdown 共用同一份描述。背景：gyroid 的 sigma_Es 自 2026-10-31 起
+// 是 Rp0.2 标定式（0.54·ρ̂^2.02），平台应力另有 plateauStress（1.64·ρ̂^2.41）；旧报告把前者
+// 套进「平台 C2=0.3·ρ̄^1.5」文案属指标错标（73.86 被解释成 66.79 的那个量）。
+// FEA_MODEL 只列 FEA 标定族的指数/密度映射/强度系数（与 gibson-ashby.ts 同源，出报告前与
+// core 结果对拍，漂移即拒绝出报告）；C1 与基体常数取 core，不在此复制。
+const FEA_MODEL = {
+  gyroid: { n: 2.2028, map: [1.01461, 1.02161], rp02: [0.54, 2.02], plateau: [1.64, 2.41] },
+  diamond: { n: 2.0709, map: [1.04157, 1.06235] },
+};
+const GA_C2 = 0.3; // Gibson-Ashby 开孔泡沫塑性坍塌经典值（gibson-ashby.ts 同源，出报告前对拍）
+
+/** 导出 STL 的闭合三角面体积（mm³）：逐三角 a·(b×c)/6 发散求和——与收件人读回同一文件得到的口径相同。 */
+function stlClosedVolume(stlBuf) {
+  const dv = new DataView(stlBuf);
+  const n = dv.getUint32(80, true);
+  let v6 = 0;
+  for (let t = 0; t < n; t++) {
+    const o = 84 + t * 50 + 12;
+    const ax = dv.getFloat32(o, true), ay = dv.getFloat32(o + 4, true), az = dv.getFloat32(o + 8, true);
+    const bx = dv.getFloat32(o + 12, true), by = dv.getFloat32(o + 16, true), bz = dv.getFloat32(o + 20, true);
+    const cx = dv.getFloat32(o + 24, true), cy = dv.getFloat32(o + 28, true), cz = dv.getFloat32(o + 32, true);
+    v6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+  }
+  return Math.abs(v6 / 6);
+}
+
+/** 力学指标描述：metrics 三项（E* / 屈服 / 平台应力）+ 基体 + 密度口径 + 工程对照 + 跨域提示。 */
+function buildMechanicsReport(type, rel, material, mode, periods, isoGrad, inpDelivered, inpElastic) {
+  const ga = core.gibsonAshby(rel, type);
+  const plateauEs = core.plateauStress(rel, type); // gyroid-only；其他族 undefined=无模型
+  const matGPa = core.BASE_MODULUS[material];
+  const baseYsMPa = core.BASE_YIELD_STRENGTH[material];
+  const fea = FEA_MODEL[type];
+  const map = fea ? fea.map : null;
+  const rhoHat = map ? map[0] * Math.pow(rel, map[1]) : rel;
+  const pow = (c, n, rho = rhoHat) => c * Math.pow(rho, n);
+  // 描述表 ↔ core 数值同源校验：两处漂移即拒绝出报告（不许报告写一套公式、数值走另一套）
+  const same = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b));
+  const strengthOk = fea?.rp02
+    ? same(pow(fea.rp02[0], fea.rp02[1]), ga.sigma_Es) && same(pow(fea.plateau[0], fea.plateau[1]), plateauEs)
+    : same(pow(GA_C2, 1.5, rel), ga.sigma_Es) && plateauEs === undefined;
+  if (!same(pow(ga.C1, fea ? fea.n : 2), ga.E_Es) || !strengthOk) {
+    throw new Error(`力学模型描述表（FEA_MODEL/GA_C2）与 gibson-ashby.ts 漂移：${type}——同步描述表后再出报告`);
+  }
+  const eStarGPa = ga.E_Es * matGPa;
+  // 工程对照区间（平台常数表历史带）：只作量级比较，不参与验收，也不是置信区间
+  const eBandGPa = [0.35 * rel * rel * matGPa, 0.44 * rel * rel * matGPa];
+  const sigmaBandMPa = [0.23 * Math.pow(rel, 1.5) * baseYsMPa, GA_C2 * Math.pow(rel, 1.5) * baseYsMPa];
+
+  const r6 = (v) => +v.toFixed(6);
+  const common = 'network（solid）形态；密度域 ρ̄∈[0.3,0.5]；k≥2（暂定）；单轴压缩';
+  const calSrc = 'docs/fea-calibration.md';
+  const plaNote = '；标定基于示例 PLA 塑性本构，跨材料迁移证据不足';
+  const model = (C, n, density, label) => ({ form: 'C·ρ^n', C, n, density, label });
+  const metrics = {
+    youngsModulus: {
+      name: '有效杨氏模量 E*', quantity: 'E*', value: +eStarGPa.toFixed(4), unit: 'GPa', normalized: r6(ga.E_Es),
+      kind: fea ? 'analytic_prediction' : 'empirical_estimate',
+      model: model(ga.C1, fea ? fea.n : 2, map ? 'mapped' : 'nominal',
+        fea ? `FEA 标定幂律（network ${type}，STL 实测密度口径）：E*/Es = C·ρ^n` : 'Gibson-Ashby 开孔泡沫近似：E*/Es = C·ρ̄²（C1 为族常数表估值，非实验标定）'),
+      applicability: fea
+        ? common + (type === 'gyroid' ? '。线弹性 E_eff 经 T4 k=2 盲测双点核验（p70 −1.07% / p50 −0.90%）' : '。p50 放行证据链闭合（|ΔE*|=0.0006%）')
+        : '通用开孔泡沫经验式；本族未做 FEA 标定',
+      source: fea ? `${calSrc}（2026-11-04 口径换代）` : 'gibson-ashby.ts C1_MAP',
+    },
+    yieldStrength: fea?.rp02 ? {
+      name: 'Rp0.2 屈服强度', quantity: 'Rp0.2', value: +(ga.sigma_Es * baseYsMPa).toFixed(2), unit: 'MPa', normalized: r6(ga.sigma_Es),
+      kind: 'analytic_prediction',
+      model: model(fea.rp02[0], fea.rp02[1], 'mapped', 'FEA Explicit 三点标定（Rp0.2）：σ/σs = C·ρ^n'),
+      applicability: common + plaNote + '。T4 EXPL 三点复核 +8.6%~+11.0%（代理维持不升档）',
+      source: calSrc,
+    } : {
+      name: '屈服强度估计 σ*', quantity: 'yield_estimate', value: +(ga.sigma_Es * baseYsMPa).toFixed(2), unit: 'MPa', normalized: r6(ga.sigma_Es),
+      kind: 'empirical_estimate',
+      model: model(GA_C2, 1.5, 'nominal', 'Gibson-Ashby 开孔泡沫塑性坍塌经验式（平台用作屈服强度估计，非标定）：σ/σs = C·ρ̄^n'),
+      applicability: '通用开孔泡沫经验式；本族无 FEA 屈服标定，屈服与平台的数量口径未加区分',
+      source: 'gibson-ashby.ts C2',
+    },
+    plateauStress: fea?.rp02 ? {
+      name: '平台应力', quantity: 'plateau', value: +(plateauEs * baseYsMPa).toFixed(2), unit: 'MPa', normalized: r6(plateauEs),
+      kind: 'analytic_prediction',
+      model: model(fea.plateau[0], fea.plateau[1], 'mapped', 'FEA Explicit 三点标定（平台应力）：σ/σs = C·ρ^n'),
+      applicability: common + plaNote + '。T4 EXPL 三点复核均落带内',
+      source: calSrc,
+    } : {
+      name: '平台应力', quantity: 'plateau', value: null, unit: 'MPa', kind: 'not_available',
+      reason: '该族无平台应力标定模型；不以 0 或屈服估计值代替',
+    },
+  };
+  const y = metrics.yieldStrength, p = metrics.plateauStress, e = metrics.youngsModulus;
+  const crossDomainNotes = [];
+  if (fea?.rp02) crossDomainNotes.push(`强度侧（Rp0.2、平台应力）幂律基于示例 PLA 塑性本构标定，跨材料迁移证据不足；本例材料 ${material}（${MATERIAL_LABELS[material]}）属跨材料外推，引用须按实际本构重标定`);
+  if (fea) {
+    crossDomainNotes.push(periods < 2
+      ? '适用域暂定 k≥2；本例 k=1（标定中单胞试件显著偏软：E* −16% / 平台σ −31%），属适用域外'
+      : `适用域暂定 k≥2（k3/k4 收敛性未测）；本例 k=${periods}`);
+    if (rel < 0.3 - 1e-12 || rel > 0.5 + 1e-12) crossDomainNotes.push(`标定密度域 ρ̄∈[0.3,0.5]；本例 ρ̄=${rel.toFixed(4)} 属域外外推`);
+  } else {
+    crossDomainNotes.push(`${type} 无 FEA 标定：E* 与屈服均为 Gibson-Ashby 经验式估计（C1=${ga.C1}）`);
+  }
+  if (mode !== 'solid_network') crossDomainNotes.push(`标定形态为 network（solid）；本例结构模式 ${mode} 属跨形态使用，幂律对其适用性未评估`);
+  if (isoGrad) crossDomainNotes.push('渐变等值场（isoGrad）：孔隙率沿 z 向变化，力学预测仍按名义（平均）密度代入同一幂律，不反映梯度方向与幅值');
+  return {
+    schemaVersion: 2,
+    method: fea
+      ? `解析工程口径：FEA 标定幂律（E*${fea.rp02 ? '、Rp0.2、平台应力' : ''}）；非逐例 FEA、非试验`
+      : '解析工程口径：Gibson-Ashby 经验式；非 FEA、非试验',
+    relativeDensity: +rel.toFixed(6),
+    youngsModulusGPa: e.value,
+    literatureBandGPa: eBandGPa.map((v) => +v.toFixed(4)),
+    inLiteratureBand: eStarGPa >= eBandGPa[0] && eStarGPa <= eBandGPa[1],
+    yieldStrengthMPa: y.value,
+    sigmaNote: fea?.rp02
+      ? `yieldStrengthMPa = Rp0.2 屈服强度预测（σ/σs=${fea.rp02[0]}·ρ̂^${fea.rp02[1]}，FEA Explicit 三点标定，ρ̂=${map[0]}·ρ̄^${map[1]}）；`
+        + `平台应力是另一独立指标 ${p.value.toFixed(2)} MPa（σ/σs=${fea.plateau[0]}·ρ̂^${fea.plateau[1]}），二者不是同一量`
+      : `yieldStrengthMPa = Gibson-Ashby 塑性坍塌经验式 ${GA_C2}·ρ̄^1.5 作为屈服强度估计（非标定）；该族无平台应力模型，不给出平台应力数值`,
+    inpElastic: { ...inpElastic, delivered: inpDelivered },
+    matrix: { material, label: MATERIAL_LABELS[material], modulusGPa: matGPa, yieldMPa: baseYsMPa, poisson: inpElastic.poisson,
+      source: '平台常数表 BASE_MODULUS / BASE_YIELD_STRENGTH / POISSON_BY_MATERIAL（工程近似值，非本批材料实测）' },
+    density: { nominal: rel, mapped: map ? r6(rhoHat) : null, mapping: map ? `ρ̂ = ${map[0]}·ρ̄^${map[1]}` : null,
+      note: 'nominal = 1 − 目标孔隙率（设计输入）；mapped = FEA 标定族模型内部密度（名义→STL 实测密度幂律映射）。网格实测与体素计数孔隙率是离散表示读数，三者不得互相代入' },
+    metrics,
+    engineeringReference: {
+      note: '工程对照区间（平台常数表历史带），只作量级比较，不参与验收，也不是置信区间',
+      youngsModulusGPa: eBandGPa.map((v) => +v.toFixed(4)), youngsModulusFormula: 'C1∈[0.35,0.44]·ρ̄²（开孔泡沫通用带）',
+      yieldStrengthMPa: sigmaBandMPa.map((v) => +v.toFixed(2)),
+      yieldStrengthFormula: `0.23~${GA_C2}·ρ̄^1.5（${GA_C2} 为 Gibson-Ashby 开孔泡沫塑性坍塌经典值；0.23 下限无文献出处，仅作历史对照保留）`,
+    },
+    crossDomainNotes,
+  };
+}
 
 // ── 【战役三 2026-09-14】直接隐式层切：跳过三角网格，V 场 Marching Squares 直出矢量层切 ──
 // 数学源 = VoxelModel 的 V 场 + isoUsed（与体素/网格同 iso）；体积口径 = 层切积分 Σ(净面积×层高)，
@@ -1122,6 +1270,10 @@ function cmdSlice(a, json) {
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     try { mrSlice = core.computeMeshSDF(ab, resolution + 1); } catch (e) { die(`容器 STL 不合格: ${e?.message ?? e}`, usage); }
   }
+  // 【2026-12-21 补做批】层切 mm 口径：默认 periods（既有约定：voxel 域全宽 periods mm）；--physical-scale container
+  // = 容器原文件毫米尺度（wc 域全宽 2d，与 mesh --container-mesh 的 STL 及平台层切预览同口径）
+  const psMode = parsePhysicalScale(a, !!mrSlice, usage);
+  const domainWidthMm = mrSlice && psMode === 'container' ? 2 * mrSlice.domain.scale : periods;
 
   core.globalBufferPool.reset();
   let vox;
@@ -1136,7 +1288,7 @@ function cmdSlice(a, json) {
     console.error('✗ 体素模型构建失败: ' + (e?.message ?? String(e)));
     process.exit(3);
   }
-  const res = core.directSlice(vox, layers, periods, {
+  const res = core.directSlice(vox, layers, domainWidthMm, {
     containerShape: mrSlice ? 'mesh' : container,
     containerSdf: mrSlice ? mrSlice.sdf : undefined,
   });
@@ -1149,21 +1301,31 @@ function cmdSlice(a, json) {
   const cliFile = baseName + '.cli';
   const outFiles = [];
   if (fmt === 'svg' || fmt === 'both') {
-    writeFileSync(svgFile, core.buildSliceSvg(res, periods), 'utf8');
+    writeFileSync(svgFile, core.buildSliceSvg(res, domainWidthMm), 'utf8');
     outFiles.push(svgFile);
   }
   if (fmt === 'cli' || fmt === 'both') {
-    writeFileSync(cliFile, core.buildCliFormat(res, periods), 'utf8');
+    writeFileSync(cliFile, core.buildCliFormat(res, domainWidthMm), 'utf8');
     outFiles.push(cliFile);
   }
 
   // 双口径对拍：同模型体素体积（solidCount×h³，独立积分口径）
   const hWc = 2 * Math.PI / resolution;
-  const scale = periods / (2 * Math.PI);
+  const scale = domainWidthMm / (2 * Math.PI);
   const voxelVol = vox.solidCount * Math.pow(hWc * scale, 3);
   const out = {
     command: 'slice', type, porosity: pf, periods, resolution, layers,
     container: mrSlice ? 'mesh' : container, mode,
+    // 【2026-12-20 第三轮】尺度来源披露：外部容器层切默认保持既有约定「mm 口径 = voxel 域全宽 periods mm」（兼容路径）；
+    // 容器原文件的毫米尺度另列。【2026-12-21 补做批】--physical-scale container 切到容器原文件尺度（与 STL / 平台层切预览相同）
+    physicalScale: mrSlice ? {
+      source: psMode === 'container' ? 'external-stl-container' : 'periods-convention', unit: 'mm', domainWidthMm, layerHeightMm: res.layerHeightMm,
+      containerLongestAxisMm: 0.95 * domainWidthMm,
+      containerOriginal: { extentsMm: mrSlice.domain.extentsMm, domainWidthMm: 2 * mrSlice.domain.scale },
+      note: psMode === 'container'
+        ? '层切 mm 口径 = 容器原文件毫米尺度（--physical-scale container：wc 域全宽 2d mm，与 mesh --container-mesh 的 STL 相同）'
+        : '层切 mm 口径 = voxel 域全宽 periods mm（既有约定）；容器原文件毫米尺度见 containerOriginal——需要一致时加 --physical-scale container',
+    } : undefined,
     files: outFiles.map((p) => ({ file: p, bytes: statSync(p).size })),
     layerHeightMm: res.layerHeightMm,
     slicedVolumeMm3: res.volumeMm3,
@@ -1178,7 +1340,7 @@ function cmdSlice(a, json) {
   if (json) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('TPMS 直接隐式层切（Marching Squares，无三角网格中转）');
   console.log(`  曲面/孔隙率  ${type} @ ${(pf * 100).toFixed(1)}%（iso=${vox.isoUsed.toFixed(4)}）`);
-  console.log(`  层切         ${layers} 层 × 层高 ${res.layerHeightMm.toFixed(4)} mm（试样全宽 ${periods} mm）`);
+  console.log(`  层切         ${layers} 层 × 层高 ${res.layerHeightMm.toFixed(4)} mm（域全宽 ${domainWidthMm.toFixed(4)} mm${mrSlice ? `，${psMode === 'container' ? '容器原文件尺度' : '周期数口径'}；容器最长轴 ${(0.95 * domainWidthMm).toFixed(4)} mm` : ''}）`);
   console.log(`  层切体积     ${res.volumeMm3.toFixed(2)} mm³（体素口径对照 ${voxelVol.toFixed(2)} mm³，偏差 ${out.crossCaliberDeviationPct.toFixed(2)}%）`);
   console.log(`  轮廓环       ${res.totalRings} 个（嵌套定向：外环+ / 内孔−）`);
   for (const p of outFiles) console.log(`  已写入       ${p}（${(statSync(p).size / 1024).toFixed(1)} KB）`);
@@ -1429,14 +1591,6 @@ function cmdScenario(a, json) {
   const matGPa = core.BASE_MODULUS[material];
   const poisson = POISSON_BY_MATERIAL[material];
 
-  // ── 2. Gibson-Ashby 解析预测（工程口径，非 FEA）──
-  const ga = core.gibsonAshby(rel, type);
-  const eStarGPa = ga.E_Es * matGPa;
-  const sigmaStarMPa = ga.sigma_Es * core.BASE_YIELD_STRENGTH[material];
-  // 文献带（gibson-ashby.ts 头注定案）：E* 经典开孔 C1∈[0.35,0.44]·ρ̄²；σ* 平台 C2=0.3（网格泡沫折中上界）vs 经典开孔 0.23·ρ̄^1.5
-  const eBandGPa = [0.35 * rel * rel * matGPa, 0.44 * rel * rel * matGPa];
-  const sigmaBandMPa = [0.23 * Math.pow(rel, 1.5) * core.BASE_YIELD_STRENGTH[material], 0.3 * Math.pow(rel, 1.5) * core.BASE_YIELD_STRENGTH[material]];
-
   // ── 3. exact 孔隙率求解（解析求根 + 网格实测割线校正）──
   // （isoGrad 校验与构型已在参数段完成——见上方出口门前的 isoGrad 块）
   const buildOnce = (iso) => {
@@ -1451,7 +1605,8 @@ function cmdScenario(a, json) {
   };
   _lcg = 0x9e3779b9;
   let solved;
-  try { solved = solveExactPorosity(core, type, pf, resolution, buildOnce, isoGradS); } catch (e) {
+  try { solved = solveExactPorosity(core, type, pf, resolution, buildOnce, isoGradS,
+    design.tolerance === undefined ? 0.005 : Math.min(0.005, tolerance)); } catch (e) {
     console.error(`✗ scenario 构建失败: ${e?.message ?? e}`);
     process.exit(3);
   }
@@ -1459,20 +1614,51 @@ function cmdScenario(a, json) {
   const audit = core.auditMeshIndices(res.positions, res.indices);
   const watertight = audit.openEdges === 0 && audit.nonManifoldEdges === 0 && audit.degenTris === 0;
   if (!watertight) {
-    console.error(`✗ scenario 水密门未过：开放边=${audit.openEdges} 非流形边=${audit.nonManifoldEdges} 退化面=${audit.degenTris} —— 该 (曲面, 孔隙率, 容器) 组合在 R=${resolution} 下网格表示不可靠，建议提高 resolution`);
+    // 2026-12-20 S4：圆柱容器的非流形边来自容器壁折痕（掐捏边），是否出现取决于等值面与网格的对齐，
+    // 随分辨率不单调、不收敛（实测 gyroid k=1–3、R=48–128 仅 k=2 的个别档通过）——不宜再笼统建议
+    // “提高分辨率”（暗示单调收敛），改为如实说明并指出可换分辨率逐档尝试
+    console.error(`✗ scenario 水密门未过：开放边=${audit.openEdges} 非流形边=${audit.nonManifoldEdges} 退化面=${audit.degenTris} —— ${
+      container === 'cylinder'
+        ? '圆柱容器的非流形边来自容器壁折痕（掐捏边），是否出现取决于等值面与网格的对齐，随分辨率不单调、不收敛（本参数在当前分辨率未过）；可换分辨率逐档尝试（是否通过以水密门为准），或改用立方体容器'
+        : `该 (曲面, 孔隙率, 容器) 组合在 R=${resolution} 下网格表示不可靠，建议提高 resolution`}`);
     process.exit(3);
   }
-  const meshPorosity = res.porosityEstimate;
-  const isoUsed = solved.isoUsed;
-
-  // ── 4. 交付物：STL（mm）+ Abaqus INP（体素 C3D8 + PBC 压缩工况）──
+  // ── 网格实测孔隙率以导出 STL 的闭合体积为准（2026-12-19 交付验收批）──
+  // 【2026-12-20 定向口径】surface-nets 的 porosityEstimate 现取统一绕向后的体积（与导出器共用
+  // geometry/mesh-orientation.ts），原始索引流（未统一绕向）的比值另以 rawIndexSolidFraction 披露——
+  // 原始索引流含绕向不一致三角时（实测 R48 各族 0~0.5% 三角，iwp 偏 0.34pp）两者不等。
+  // 验收门与报告一律用 STL 真值；定向前的值仅作披露，割线校正的反馈量已是统一绕向后的值。
   // 尺寸契约单一真源（2026-10-24 审查 #1）：总宽 specimenSizeMm 基准——STL 与 INP 同消费
   // wcToMmFactorByWidth；默认 specimenSizeMm=periods 时与旧 wcToMmFactor(periods) 逐位一致
   const scale = core.wcToMmFactorByWidth(specimenSizeMm);
   const stlBuf = core.buildBinarySTL(res.positions, res.indices, scale, res.normals);
-  const stlFile = `${outPrefix}.stl`;
-  writeFileSync(stlFile, Buffer.from(stlBuf));
+  const envelopeMm3 = container === 'cylinder' ? Math.PI * specimenSizeMm ** 3 / 4 : specimenSizeMm ** 3;
+  const preOrientationPorosity = Number.isFinite(res.rawIndexSolidFraction)
+    ? Math.max(0, Math.min(1, 1 - res.rawIndexSolidFraction)) : null;
+  const meshPorosity = Math.max(0, Math.min(1, 1 - stlClosedVolume(stlBuf) / envelopeMm3));
+  const isoUsed = solved.isoUsed;
+  const deviation = Math.abs(meshPorosity - pf);
+  const enforced = design.tolerance !== undefined;
+  // 两条容差路径必须分列（2026-12-19）：scenario 的显式硬门/默认参考线 ≠ verify 的 3pp 判定下限
+  const tolerancePolicy = {
+    mode: enforced ? 'explicit_tolerance' : 'default_reference_line',
+    note: enforced
+      ? `设计文件显式给出 tolerance=${tolerance}：实测偏差超过即拒绝交付（退出码 3，不写任何产物）`
+      : '设计文件未给 tolerance：默认 1pp 仅为参考线，超差照常交付并在 warnings 提示，不构成硬门',
+    verifyPathNote: 'verify 命令另走一条路径：判定下限为 3pp（max(tolerance, 0.03)），并单列 withinRequestedTolerance 表示是否满足用户请求的容差；与本场景的显式硬门/默认参考线不是同一判据',
+  };
+  const porosityAcceptance = { target: pf, measured: Number.isFinite(meshPorosity) ? meshPorosity : null,
+    deviation: Number.isFinite(deviation) ? deviation : null, tolerance, enforced,
+    pass: Number.isFinite(deviation) && deviation <= tolerance, policy: tolerancePolicy };
+  if (!Number.isFinite(deviation) || (enforced && !porosityAcceptance.pass)) {
+    const out = { command: 'scenario', stage: 'porosity_deviation', designPath, porosityAcceptance, files: [] };
+    if (json) console.log(JSON.stringify(out, null, 2));
+    else console.error('✗ scenario 孔隙率未达标，未写入产物：' + JSON.stringify(porosityAcceptance));
+    process.exit(3);
+  }
 
+  // ── 4. 交付物：STL（mm，已在上方按验收口径建好）+ Abaqus INP（体素 C3D8 + PBC 压缩工况）──
+  const stlFile = `${outPrefix}.stl`;
   let inpText = null, nodeCount = 0, elemCount = 0, voxelPorosity = NaN;
   let voxel = null;
   if (!isoGradS) {
@@ -1484,45 +1670,58 @@ function cmdScenario(a, json) {
       youngModulusMPa: matGPa * 1000, poisson, nominalStrain, specimenSizeMm,
     });
     inpText = inp.text; nodeCount = inp.nodeCount; elemCount = inp.elemCount;
-    const inpFile = `${outPrefix}.inp`;
-    writeFileSync(inpFile, inpText, 'utf8');
     voxelPorosity = 1 - voxel.solidCount / voxel.insideCount; // 容器内体素口径（cube=R³；cylinder=柱内格点——全盒分母曾致 21.5pp 虚高）
   }
 
-  // ── 5. 验证报告（MD + JSON）──
+  // ── 5. 验证报告（MD + JSON，reportVersion 2：力学指标逐项带语义/模型/适用域）──
   const sha16 = (buf) => createHash('sha256').update(buf).digest('hex').slice(0, 16);
+  const mechanics = buildMechanicsReport(type, rel, material, mode, periods, isoGradS !== null, inpText !== null,
+    { youngModulusMPa: matGPa * 1000, poisson, nominalStrain, specimenSizeMm });
+  // INP 只是求解输入：有无交付、约束实况、周期方程有无、结果有无——逐项如实声明
+  const simulation = inpText !== null ? {
+    inp: { delivered: true, file: `${outPrefix}.inp`, element: 'C3D8', nodeCount, elemCount,
+      loading: '单轴压缩：NSET_BOTTOM 的 U3=0、NSET_TOP 的 U3=−名义应变×L；仅约束轴向自由度，横向平移与绕轴转动等刚体自由度未约束（求解前需复核）',
+      periodic: '含按周期面命名的 NSET_PBC_X0..Z1 节点集，仅为节点分组；文件内无 *EQUATION，周期边界方程未施加' },
+    solverRun: false, results: 'none',
+    note: 'INP 只是求解输入；本交付不含任何求解结果（应力/应变/反力曲线均未取得），也不含实体压缩试验数据',
+  } : {
+    inp: { delivered: false, reason: '渐变等值场（isoGrad）模式下体素模型不支持（分位二分无渐变语义），未生成 INP；mechanics.inpElastic 仅为模板值，不是已交付模型' },
+    solverRun: false, results: 'none',
+    note: '本交付不含 INP，也无任何求解结果与实体压缩试验数据',
+  };
   const reportJson = {
-    command: 'scenario', scenario: 'bone-scaffold-template (M5)',
+    command: 'scenario', scenario: 'bone-scaffold-template (M5)', reportVersion: 2,
+    porosityAcceptance,
+    warnings: porosityAcceptance.pass ? [] : ['网格偏差超过默认 1pp 参考线；未指定强制容差。'],
     design: { type, porosity: pf, material, materialLabel: MATERIAL_LABELS[material], resolution, periods, container, mode, tolerance, nominalStrain, specimenSizeMm, cellSizeMm: +(specimenSizeMm / periods).toFixed(6) },
     isoGrad: isoGradS ? { values: design.isoGrad.values, band: design.isoGrad.band === undefined ? 0.4 : Number(design.isoGrad.band), dir: 'z' } : undefined,
     geometry: {
       isoUsed: +isoUsed.toFixed(6), rounds: solved.trace.length, porosityTrace: solved.trace,
-      meshPorosity: +meshPorosity.toFixed(6), meshPorosityDeviation: +(Math.abs(meshPorosity - pf)).toFixed(6),
+      meshPorosity: +meshPorosity.toFixed(6), meshPorosityDeviation: +deviation.toFixed(6),
+      meshPorosityBasis: 'exported-stl-closed-volume',
+      preOrientationPorosity: Number.isFinite(preOrientationPorosity) ? +preOrientationPorosity.toFixed(6) : null,
+      voxelIsoUsed: Number.isFinite(voxel?.isoUsed) ? voxel.isoUsed : null,
       voxelPorosity: Number.isFinite(voxelPorosity) ? +voxelPorosity.toFixed(6) : null,
       voxelSolidCount: Number.isFinite(voxelPorosity) ? voxel.solidCount : null,
       voxelInsideCount: Number.isFinite(voxelPorosity) ? voxel.insideCount : null,
       watertight: { openEdges: audit.openEdges, nonManifoldEdges: audit.nonManifoldEdges, degenTris: audit.degenTris },
       vertCount: res.vertCount, triCount: res.triCount,
     },
-    mechanics: {
-      method: 'Gibson-Ashby 解析工程口径（非 FEA）',
-      relativeDensity: +rel.toFixed(6),
-      youngsModulusGPa: +eStarGPa.toFixed(4),
-      literatureBandGPa: eBandGPa.map((v) => +v.toFixed(4)),
-      inLiteratureBand: eStarGPa >= eBandGPa[0] && eStarGPa <= eBandGPa[1],
-      yieldStrengthMPa: +sigmaStarMPa.toFixed(2),
-      sigmaNote: '平台 C2=0.3·ρ̄^1.5（网格泡沫折中上界）；经典开孔泡沫 0.23·ρ̄^1.5 为带下界',
-      inpElastic: { youngModulusMPa: matGPa * 1000, poisson, nominalStrain, specimenSizeMm },
-    },
+    mechanics,
+    simulation,
     files: [
       { path: stlFile, bytes: stlBuf.byteLength, sha256_16: sha16(Buffer.from(stlBuf)), role: '水密网格（mm，打印/CFD）' },
-      ...(inpText !== null ? [{ path: `${outPrefix}.inp`, bytes: Buffer.byteLength(inpText), sha256_16: sha16(inpText), role: 'Abaqus 体素压缩模型（C3D8+PBC）', nodeCount, elemCount }] : []),
+      ...(inpText !== null ? [{ path: `${outPrefix}.inp`, bytes: Buffer.byteLength(inpText), sha256_16: sha16(inpText),
+        role: 'Abaqus 体素压缩模型输入（C3D8；BOTTOM/TOP 仅约束 U3；NSET_PBC_* 仅为命名节点集，未施加 *EQUATION）', nodeCount, elemCount }] : []),
     ],
     boundary: isoGradS
       ? '报告口径：渐变等值场模式下 INP 体素模型暂不支持（体素二分无渐变语义）已跳过——渐变工况的仿真交付待扩展；力学预测为解析估算非仿真结果'
-      : '报告口径：孔隙率双口径（网格实测[容器散度体积分母]/体素分位[容器内体素分母]）随分辨率收敛；INP 体素模型不含端板（多孔芯层口径，端板属增材工艺层）；力学预测为解析估算非仿真结果；INP 压缩结果以 Abaqus 实跑为准',
+      : '报告口径：孔隙率双口径（网格=导出 STL 闭合体积/容器包络；体素=容器内体素分位）随分辨率收敛；INP 体素模型不含端板（多孔芯层口径，端板属增材工艺层）；力学预测为解析估算非仿真结果；INP 压缩结果以 Abaqus 实跑为准',
     elapsedMs: Date.now() - t0,
   };
+  const er = mechanics.engineeringReference;
+  const KIND_CN = { analytic_prediction: '解析预测', empirical_estimate: '经验估计', not_available: '无' };
+  const vsBand = (v, band) => (v < band[0] ? '低于对照区间' : v > band[1] ? '高于对照区间' : '落在对照区间内');
   const md = [
     `# TPMS 场景验证报告 — ${type} 支架 @ ${(pf * 100).toFixed(1)}% 孔隙率`,
     '',
@@ -1537,40 +1736,66 @@ function cmdScenario(a, json) {
     '',
     '## 2. 几何交付（STL 网格）',
     `- 等值常数 iso = ${isoUsed.toFixed(6)}（exact 解析求根 + ${solved.trace.length} 轮网格实测校正）`,
-    `- 网格实测孔隙率 **${(meshPorosity * 100).toFixed(2)}%**（目标偏差 ${(Math.abs(meshPorosity - pf) * 100).toFixed(2)}pp）`,
+    `- 网格实测孔隙率 **${(meshPorosity * 100).toFixed(2)}%**（导出 STL 闭合体积口径，目标偏差 ${(Math.abs(meshPorosity - pf) * 100).toFixed(2)}pp）`,
+    ...(Number.isFinite(preOrientationPorosity) && Math.abs(preOrientationPorosity - meshPorosity) >= 1e-4
+      ? [`- 全局定向前的索引流测量（未统一绕向的网格发散体积）为 ${(preOrientationPorosity * 100).toFixed(2)}%，与 STL 真值差 ${((preOrientationPorosity - meshPorosity) * 100).toFixed(3)}pp；求解器内部读数已改用统一绕向后的体积，此值仅作定向偏差披露，不参与校正与验收`] : []),
+    `- 孔隙率验收：${(tolerance * 100).toFixed(3)}pp（${enforced ? '显式硬门' : '默认参考线，非硬门'}），${porosityAcceptance.pass ? '达标' : '超差，仍交付'}`,
     `- 水密三硬指标：开放边 ${audit.openEdges} / 非流形边 ${audit.nonManifoldEdges} / 退化面 ${audit.degenTris}（全零通过）`,
     `- 顶点 ${res.vertCount} / 三角 ${res.triCount}`,
     '',
     ...(inpText !== null ? [
-      '## 3. 仿真交付（Abaqus INP）',
-      `- 体素模型 R=${resolution}（C3D8 单元 ${elemCount} 个 / 节点 ${nodeCount} 个，含 PBC 周期边界集与 BOTTOM/TOP 压缩面集）`,
-      `- 体素孔隙率 ${(voxelPorosity * 100).toFixed(2)}%（体素分位二分口径；与网格口径的差随 R 收敛，双口径并列披露）`,
-      `- 工况：单轴压缩名义应变 ${nominalStrain}（TOP 面位移/L），E=${matGPa * 1000} MPa，ν=${poisson}`,
+      '## 3. 仿真交付（Abaqus INP：仅为求解输入，未运行求解器，不含任何结果）',
+      `- 体素模型 R=${resolution}：C3D8 单元 ${elemCount} 个 / 节点 ${nodeCount} 个（单元=固相体素，棱长 h=L/R=${(specimenSizeMm / resolution).toFixed(6)} mm）`,
+      `- 体素孔隙率 ${(voxelPorosity * 100).toFixed(2)}%（体素分位二分口径；与目标差 ${(Math.abs(voxelPorosity - pf) * 100).toFixed(2)}pp；与网格口径 ${(meshPorosity * 100).toFixed(2)}% 分别求解等值参数，双口径并列披露）`,
+      `- 材料：\`*ELASTIC\` E=${matGPa * 1000} MPa，ν=${poisson}（mm-N-MPa 单位制；基体工程近似值，非本批材料实测）`,
+      `- 载荷：单轴压缩名义应变 ${nominalStrain} → NSET_TOP 的 U3=${(-(nominalStrain * specimenSizeMm)).toFixed(6)} mm，NSET_BOTTOM 的 U3=0（仅约束轴向；横向平移与绕轴转动等刚体自由度未约束，求解前需复核——INP 注释 “bottom fixed” 实指仅 U3）`,
+      '- 周期边界：含 NSET_PBC_X0..Z1 命名节点集（仅节点分组），文件内无 `*EQUATION`，周期边界方程未施加',
     ] : [
       '## 3. 仿真交付（Abaqus INP）',
-      `- 渐变等值场（isoGrad ${JSON.stringify(design.isoGrad)}）模式下 INP 体素模型暂不支持（体素二分无渐变语义），本报告跳过 INP 交付`,
+      `- 渐变等值场（isoGrad ${JSON.stringify(design.isoGrad)}）模式下体素模型不支持，本交付未生成 INP；报告 JSON 的 mechanics.inpElastic 仅为模板值，不是已交付模型`,
     ]),
     '',
-    '## 4. 力学预测（Gibson-Ashby 解析口径，非 FEA）',
-    '| 量 | 平台预测 | 文献带 | 带内 |',
-    '|---|---|---|---|',
-    `| 相对密度 ρ̄ | ${rel.toFixed(4)} | — | — |`,
-    `| E* (GPa) | ${eStarGPa.toFixed(4)} | [${eBandGPa[0].toFixed(4)}, ${eBandGPa[1].toFixed(4)}]（C1∈[0.35,0.44]·ρ̄²） | ${eStarGPa >= eBandGPa[0] && eStarGPa <= eBandGPa[1] ? '✓' : '✗'} |`,
-    `| σ* (MPa) | ${sigmaStarMPa.toFixed(2)} | [${sigmaBandMPa[0].toFixed(2)}, ${sigmaBandMPa[1].toFixed(2)}]（0.23~0.3·ρ̄^1.5） | ${sigmaStarMPa >= sigmaBandMPa[0] && sigmaStarMPa <= sigmaBandMPa[1] ? '✓' : '✗'} |`,
+    '## 4. 力学预测（解析工程口径：非逐例 FEA、非试验）',
+    '| 量 | 预测值 | 相对基体的归一值 | 数值种类 | 模型 | 适用域与核验 |',
+    '|---|---|---|---|---|---|',
+    ...Object.values(mechanics.metrics).map((m) => {
+      const val = m.value === null ? '—（无模型，不给出数值）' : `${m.value.toFixed(m.unit === 'GPa' ? 4 : 2)} ${m.unit}`;
+      const norm = m.value === null ? '—' : `${m.normalized}`;
+      const model = m.model
+        ? `${m.model.label}（密度取 ${m.model.density === 'mapped' ? `ρ̂，${mechanics.density.mapping}` : 'ρ̄'}）`
+        : m.reason;
+      return `| ${m.name} | ${val} | ${norm} | ${KIND_CN[m.kind]} | ${model} | ${m.applicability ?? '—'} |`;
+    }),
+    `- 基体：${MATERIAL_LABELS[material]}（${material}），Es=${matGPa} GPa，σs=${core.BASE_YIELD_STRENGTH[material]} MPa——平台常数表工程近似值，非本批材料实测`,
+    `- 密度口径：名义 ρ̄=${rel.toFixed(4)}（=1−目标孔隙率，设计输入）；模型内部映射 ${mechanics.density.mapped === null ? '无（非 FEA 标定族，直接用 ρ̄）' : `ρ̂=${mechanics.density.mapped}（${mechanics.density.mapping}）`}。网格实测与体素计数孔隙率是离散表示读数，不代入上式`,
+    '',
+    '### 工程对照区间（不参与验收，也不是置信区间）',
+    '| 量 | 预测 | 对照区间 | 关系 |', '|---|---|---|---|',
+    `| E* | ${mechanics.youngsModulusGPa} GPa | [${er.youngsModulusGPa[0]}, ${er.youngsModulusGPa[1]}]（${er.youngsModulusFormula}） | ${vsBand(mechanics.youngsModulusGPa, er.youngsModulusGPa)} |`,
+    `| 屈服/平台 | ${mechanics.yieldStrengthMPa} MPa | [${er.yieldStrengthMPa[0]}, ${er.yieldStrengthMPa[1]}]（${er.yieldStrengthFormula}） | ${vsBand(mechanics.yieldStrengthMPa, er.yieldStrengthMPa)} |`,
+    '',
+    '### 跨域使用提示',
+    ...mechanics.crossDomainNotes.map((s) => `- ${s}`),
     '',
     '## 5. 交付物',
     '| 文件 | 字节 | sha256(16) | 用途 |', '|---|---|---|---|',
-    `| ${stlFile} | ${stlBuf.byteLength} | \`${sha16(Buffer.from(stlBuf))}\` | 水密网格（打印/CFD） |`,
-    ...(inpText !== null ? [`| ${outPrefix}.inp | ${Buffer.byteLength(inpText)} | \`${sha16(inpText)}\` | Abaqus 体素压缩模型 |`] : []),
+    ...reportJson.files.map((f) => `| ${f.path} | ${f.bytes} | \`${f.sha256_16}\` | ${f.role} |`),
     '',
     '## 6. 边界与限制（诚实声明）',
-    '- 力学预测为 Gibson-Ashby 解析工程估算，非仿真结果；压缩响应以 Abaqus 实跑为准',
-    ...(inpText !== null ? ['- STL（网格）与 INP（体素）是同一 iso 的两种离散表示，孔隙率口径差随分辨率收敛'] : ['- 渐变等值场模式下 INP 体素模型暂不支持（已跳过）']),
+    '- 力学预测为解析工程估算（数值种类与适用域见第 4 节逐项标注），非仿真结果、非试验数据；压缩响应以 Abaqus 实跑与实体试验为准',
+    ...(inpText !== null ? [
+      '- STL 与 INP 共用设计目标和尺寸，但网格与体素分别求解等值参数，不能视为相同几何',
+      '- INP 只约束 BOTTOM/TOP 的 U3 且未施加周期边界方程：横向刚体自由度未消除、周期均匀化方程未建立，均需在求解前处理；本报告不代表模型已通过可解性验证',
+    ] : ['- 渐变等值场模式下 INP 体素模型暂不支持（本交付无 INP）']),
     '- 高谐波曲面族（iwp/frd/lidinoid/splitp）低分辨率下网格表示物理受限，偏差 >2pp 时建议 R=96',
+    `- 容差路径：${tolerancePolicy.note}。${tolerancePolicy.verifyPathNote}`,
     '',
   ].join('\n');
   const mdFile = `${outPrefix}.report.md`;
   const reportJsonFile = `${outPrefix}.report.json`;
+  // 先生成两种几何和报告，再写文件，避免构建中断时留下半套产物。
+  writeFileSync(stlFile, Buffer.from(stlBuf));
+  if (inpText !== null) writeFileSync(`${outPrefix}.inp`, inpText, 'utf8');
   writeFileSync(mdFile, md, 'utf8');
   writeFileSync(reportJsonFile, JSON.stringify(reportJson, null, 2), 'utf8');
 
@@ -1578,9 +1803,11 @@ function cmdScenario(a, json) {
   console.log('TPMS 场景交付（M5 骨支架模板：设计 → 求解 → STL+INP → 验证报告）');
   console.log('  ───────────────────────────────');
   console.log(`  方案         ${type} / ${(pf * 100).toFixed(1)}% / ${MATERIAL_LABELS[material]} / R=${resolution} × ${periods} 周期`);
+  if (!porosityAcceptance.pass) console.log('  注意：超过默认 1pp 参考线；未设置强制容差。');
   const voxelTxt = inpText !== null ? `｜体素口径 ${(voxelPorosity * 100).toFixed(2)}%` : '｜渐变模式（INP 跳过）';
   console.log(`  网格实测孔隙率 ${(meshPorosity * 100).toFixed(2)}%（偏差 ${(Math.abs(meshPorosity - pf) * 100).toFixed(2)}pp）${voxelTxt}`);
-  console.log(`  E* 预测      ${eStarGPa.toFixed(3)} GPa（文献带 [${eBandGPa[0].toFixed(3)}, ${eBandGPa[1].toFixed(3)}]）`);
+  console.log(`  E* 预测      ${mechanics.youngsModulusGPa.toFixed(3)} GPa（工程对照区间 [${er.youngsModulusGPa[0].toFixed(3)}, ${er.youngsModulusGPa[1].toFixed(3)}]，不参与验收）`);
+  console.log(`  强度预测     ${Object.values(mechanics.metrics).slice(1).map((m) => `${m.name} ${m.value === null ? '—（无模型）' : m.value.toFixed(2) + ' MPa'}`).join(' / ')}`);
   const inpTxt = inpText !== null ? ` + ${outPrefix}.inp（C3D8×${elemCount}）` : '（渐变模式 INP 跳过）';
   console.log(`  交付         ${stlFile}${inpTxt} + ${mdFile} + ${reportJsonFile}`);
 }
@@ -1588,11 +1815,11 @@ function cmdScenario(a, json) {
 const KNOWN_FLAGS = {
   list: ['json', 'help'],
   estimate: ['type', 'porosity', 'material', 'json', 'help'],
-  mesh: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'porosity-solver', 'iso-grad', 'hybrid', 'container-mesh', 'container-blend', 'cfd-polyMesh', 'flow-axis', 'flow-rate', 'nu', 'radial-grad', 'ta', 'tb', 'region-inner', 'region-r', 'region-blend', 'specimen-size', 'out', 'json', 'help'],
+  mesh: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'porosity-solver', 'iso-grad', 'hybrid', 'container-mesh', 'container-blend', 'cfd-polyMesh', 'flow-axis', 'flow-rate', 'nu', 'physical-scale', 'radial-grad', 'ta', 'tb', 'region-inner', 'region-r', 'region-blend', 'specimen-size', 'out', 'json', 'help'],
   solve: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'tolerance', 'max-rounds', 'iso-grad', 'hybrid', 'out', 'json', 'help'],
   verify: ['design', 'max-rounds', 'json', 'help'],
   scenario: ['design', 'json', 'help'],
-  slice: ['type', 'porosity', 'periods', 'resolution', 'layers', 'container', 'container-mesh', 'mode', 'format', 'out', 'json', 'help'],
+  slice: ['type', 'porosity', 'periods', 'resolution', 'layers', 'container', 'container-mesh', 'physical-scale', 'mode', 'format', 'out', 'json', 'help'],
   overhang: ['input', 'critical', 'search', 'json', 'help'],
   'cfd-post': ['q1', 'dp1', 'q2', 'dp2', 'mu', 'rho', 'kinematic', 'box-mm', 'length-mm', 'wss', 'json', 'help'],
   pareto: ['target-e', 'target-k', 'top', 'json', 'help'],

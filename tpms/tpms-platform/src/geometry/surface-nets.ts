@@ -32,8 +32,9 @@ import { radialGradTransform, schwarzPPhase, radialGradThresholdAt, validateRadi
 import { createHierarchicalField } from '../core/hierarchical-functions';
 import { createNeuralField } from '../core/neural-implicit-field';
 import { computeSurfaceArea, computeEnvelopeVolume, computeSvRatio } from '../physics/surface-area';
-import { wcToMmFactor } from '../core/units';
+import { containerMmPerWc, wcToMmFactor } from '../core/units';
 import { computeVertexColors } from './vertex-coloring';
+import { orientSurface } from './mesh-orientation';
 import { buildPeriodicSurface } from './periodic-surface';
 
 /** 线性索引辅助函数：将三维网格坐标 (ix, iy, iz) 展平为一维 */
@@ -100,7 +101,9 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
 
   // 【实心加载端板】单侧厚度 mm → 物理带判据 |z_mm| ≥ L/2 − t ⟺ |pz| ≥ 1 − 2t/L。
   // 生效值钳制至 0.4·L：保证两端板之间至少留 0.2·L 的孔隙试验段（AM/压缩试样规范）。
-  const L_mm = periods;                       // 1 period = 1 mm
+  // L 取生效总宽（显式总宽经 BuildParams.mmPerWc 传入；缺省 = legacy 的 1 period = 1 mm）：
+  // 端板厚度是固定 mm，不随单胞放大——此前恒取 periods，显式总宽≠周期数时实际板厚 = 名义 × L/periods。
+  const L_mm = params.mmPerWc != null ? 2 * Math.PI * params.mmPerWc : periods;
   const endplateMm = Math.min(Math.max(endplateRaw ?? 0, 0), ENDPLATE_CLAMP_FRAC * L_mm);
   const epOn = endplateMm > 1e-9;
   // 半格补偿：收口使实际面内缩 h/2，故带下缘外扩同一半格，令名义厚度处的
@@ -364,6 +367,11 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
   if (meshSdf && !(typeof params.containerVolumePhys === 'number'
     && Number.isFinite(params.containerVolumePhys) && params.containerVolumePhys > 0 && params.containerVolumePhys <= 8))
     throw new Error('mesh 容器缺少有效体积参数 containerVolumePhys（应传 computeMeshSDF 的 volumePhys）——孔隙率分母不可回退 AABB 盒，fail-closed');
+  // 【2026-12-20 第三轮】容器原始尺度（mm/phys）必须随 SDF 一起传入。缺了它，面积/包络/固相体积
+  // 只能回退「每周期 1 mm」的 legacy 因子：20 mm 立方壳按 k=4 算出包络 54.9 mm³（实为 8000 mm³）。
+  if (meshSdf && !(typeof params.containerMmPerPhys === 'number'
+    && Number.isFinite(params.containerMmPerPhys) && params.containerMmPerPhys > 0))
+    throw new Error('mesh 容器缺少有效尺度参数 containerMmPerPhys（应传 computeMeshSDF 的 domain.scale，mm/phys）——不得回退每周期 1 mm 口径，fail-closed');
 
   const boundArr = pool.boundArr.subarray(0, N * N * N);
   let containerInside = 0;
@@ -1475,14 +1483,16 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
   // ──────────────────────────────────────────────────────────────
   // 11. 几何指标：表面积、包围体积、比表面积 Sv
   // ──────────────────────────────────────────────────────────────
-  // 分母（表观体积）：mesh 容器 = 自身散度体积（phys³ × (periods/2)³ = mm³，
-  // 与立方盒 periods³ 同单位系——cube 校验：phys 盒体积 8 × periods³/8 = periods³ ✓；
-  // 容器有固有 mm 尺度、与显式总宽互斥，不消费 mmPerWc）；
+  // 分母（表观体积）：mesh 容器 = 自身散度体积 volumePhys（phys³）× containerMmPerPhys³（d³，mm³/phys³），
+  // d = domain.scale = 最长轴半宽/0.95；cube 校验：phys 域 [-0.95,0.95] 立方 × d = 1.9d mm 边长 ✓。
   // cube/cylinder = 解析包络（cylinder πL³/4 自 2026-09 前即正确）。
-  // mm 因子（批六）：显式总宽经 BuildParams.mmPerWc 传入，缺省回落 legacy 因子。
-  const mmPerWc = params.mmPerWc ?? wcToMmFactor(params.periods);
+  // mm 因子：wc = phys × π，故 mesh 容器的 mm/wc = d/π（units.containerMmPerWc）；内建容器 = 显式总宽
+  // 经 BuildParams.mmPerWc 传入，缺省回落 legacy 因子。
+  // 【2026-12-20 第三轮】此前 mesh 容器一律用 legacy 因子 wcToMmFactor(periods)、包络用 (periods/2)³——
+  // 等于假定「容器全宽 = 周期数 mm」，与容器原文件的毫米尺寸无关（20 mm 壳包络 54.9 mm³，实为 8000）。
+  const mmPerWc = meshSdf ? containerMmPerWc(params.containerMmPerPhys) : (params.mmPerWc ?? wcToMmFactor(params.periods));
   const envVolumeMm3 = meshSdf
-    ? params.containerVolumePhys! * Math.pow(params.periods / 2, 3)
+    ? params.containerVolumePhys! * params.containerMmPerPhys! * params.containerMmPerPhys! * params.containerMmPerPhys!
     : computeEnvelopeVolume(mmPerWc, params.containerShape);
   let surfaceArea = 0;
   let envelopeVolume = 0;
@@ -1498,20 +1508,36 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
     svRatio = computeSvRatio(surfaceArea, envelopeVolume);
   }
 
-  // 网格实测固相体积分数：发散定理体积 ÷ 包络体积。
+  // 网格实测固相体积分数：统一绕向后的有向体积 ÷ 包络体积。
   // 与 porosityEstimate（公式格子 MC）独立——薄壁/倍频曲面下格子 MC 有
   // 最高 13pp 量化偏差，网格实测才是 STL 的真实材料占比。
+  // 【2026-12-20 定向口径】体积取自与 STL 导出器同一份统一绕向（mesh-orientation.ts），不再用
+  // 原始索引流：三角缠绕与场梯度无关，原始索引流含局部反向三角时发散体积偏离导出 STL 的真值
+  //（实测 iwp R48k2 0.339pp、octo 0.208pp、karcher 0.096pp）。原始索引流的比值另以
+  // rawIndexSolidFraction 披露；网格非闭合（开放边/非流形边非零）时 meshClosed=false——此时体积
+  // 只是估计，不得当作已验收的闭合实体体积。共享的 positions/indices 不被改写（orientSurface 返回新索引）。
   let meshSolidFraction = 0;
+  let rawIndexSolidFraction = 0;
+  let meshClosed = false;
   if (vertCount > 0 && indexCount > 0) {
-    let vol6 = 0;
+    // 分子分母须在同一坐标系：固相体积 × mmPerWc³ ÷ 包络（包络已按同一 mmPerWc 换算）。
+    // 此前分子恒用 legacy 因子 wcToMmFactor(periods)³、再 Math.min(1,·) 截断——显式总宽 L≠periods
+    // 时固相分数被放大 (periods/L)³：L>k 孔隙率虚高（4 周期 10 mm 实测 98.7%，真值 79.3%），
+    // L<k 时越界比值被截成 1、孔隙率读 0%。比值不再钳制：meshSolidFraction 是未钳制的实测比，
+    // 越出 [0,1] 即网格/单位异常的可见信号；porosityEstimate 另行钳到 [0,1] 供下游安全消费。
+    const mm3 = mmPerWc * mmPerWc * mmPerWc;
+    const toFraction = (vol6: number) => (envVolumeMm3 > 0 ? (Math.abs(vol6) / 6) * mm3 / envVolumeMm3 : 0);
+    let rawVol6 = 0;
     for (let t = 0; t < indexCount; t += 3) {
       const i0 = indices[t] * 3, i1 = indices[t + 1] * 3, i2 = indices[t + 2] * 3;
-      vol6 += positions[i0] * (positions[i1 + 1] * positions[i2 + 2] - positions[i1 + 2] * positions[i2 + 1])
+      rawVol6 += positions[i0] * (positions[i1 + 1] * positions[i2 + 2] - positions[i1 + 2] * positions[i2 + 1])
         + positions[i0 + 1] * (positions[i1 + 2] * positions[i2] - positions[i1] * positions[i2 + 2])
         + positions[i0 + 2] * (positions[i1] * positions[i2 + 1] - positions[i1 + 1] * positions[i2]);
     }
-    const mm3 = Math.pow(wcToMmFactor(params.periods), 3);
-    meshSolidFraction = envVolumeMm3 > 0 ? Math.min(1, Math.abs(vol6) / 6 * mm3 / envVolumeMm3) : 0;
+    rawIndexSolidFraction = toFraction(rawVol6);
+    const oriented = orientSurface(positions, vertCount, indices, indexCount / 3);
+    meshClosed = oriented.openEdges === 0 && oriented.nonManifoldEdges === 0;
+    meshSolidFraction = toFraction(oriented.volume6);
   }
 
   const buildTimeMs = performance.now() - t0;
@@ -1547,14 +1573,21 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
     triCount: Math.floor(indexCount / 3),
     // 孔隙率采用网格实测口径（1 − 发散体积/包络），公式格子 MC 仅作二分目标旁证：
     // 薄壁/倍频曲面下格子 MC 有最高 13pp 量化偏差，实测口径让 UI 与物理指标
-    // （Gibson-Ashby/渗透率）忠实于导出的 STL 本体
-    porosityEstimate: 1 - meshSolidFraction,
+    // （Gibson-Ashby/渗透率）忠实于导出的 STL 本体。钳到 [0,1]：越界说明网格非有效闭合实体，
+    // 未钳制比值见 meshSolidFraction。
+    porosityEstimate: Math.max(0, Math.min(1, 1 - meshSolidFraction)),
     isoUsed: isoUsedReport,
     resolution: params.resolution,
     surfaceArea,
     envelopeVolume,
     svRatio,
     meshSolidFraction,
+    /** 原始索引流（未统一绕向）的固相体积分数——披露用，与 meshSolidFraction 的差即定向偏差 */
+    rawIndexSolidFraction,
+    /** 网格是否闭合（统一绕向时的边配对：开放边 0 且非流形边 0）；false 时体积只是估计 */
+    meshClosed,
+    /** 本结果指标所用的 wc→mm 因子（外部容器 = domain.scale/π）——导出顶点必须用同一因子 */
+    mmPerWc,
     nmEdgeCount,
     buildTimeMs,
   };

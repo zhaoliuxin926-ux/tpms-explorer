@@ -9,7 +9,7 @@
 // 运行: node schema_check.mjs
 // 快检: node schema_check.mjs --fast   （跳过几何探针，只跑契约/静态/拒收；面试前 ~30s 刷新）
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -469,9 +469,12 @@ function existsBridgeDesign(work) {
   coveredN >= 6 ? ok(`已覆盖语义项 ≥6（实测 ${coveredN}）`) : bad('已覆盖语义项不足', String(coveredN));
 }
 
-// ── 9. README 门数防漂移守卫（2026-09-13 小冲刺第二枪）──
+// ── 9. README 门数防漂移守卫（2026-09-13 小冲刺第二枪；2026-12-20 显式尺寸批改写）──
 // 单一定义源：run_ci_suite.mjs 的 SCHEDULE 注册数；README 双语全部「门数」宣称必须与它严格一致。
 // benchmarks.mjs 曾硬编码 41→44 漂移前科——本节把同类漂移变成 CI 红灯而非人工发现。
+// 2026-12-20：README 徽章已改为真实 Actions 工作流徽章（静态 shields「N/N 全通过」宣称不再使用），
+// 汇总口径改为中文「顶层调度 N 道（运行结果见 CI）」与英文测试命令注释「# N gates」。本节按新口径检查，
+// 并用内存字符串负例证明三类劣化（改错数字 / 删除必要说明 / 改错徽章路径）都会被拒——防检查写成恒真。
 {
   const suiteSrc = readFileSync(join(HERE, '..', '.verify', 'run_ci_suite.mjs'), 'utf8');
   const schedBlock = suiteSrc.match(/const SCHEDULE = \[([\s\S]*?)\n\];/);
@@ -479,28 +482,67 @@ function existsBridgeDesign(work) {
   N >= 40 ? ok(`run_ci_suite SCHEDULE 解析得 ${N} 门（唯一定义源）`) : bad('SCHEDULE 解析失败或门数异常', String(N));
 
   const readme = readFileSync(join(HERE, '..', '..', 'README.md'), 'utf8');
-  const badge = readme.match(/CI-(\d+)%2F(\d+)/);
-  badge && Number(badge[1]) === N && Number(badge[2]) === N
-    ? ok(`README badge CI-${N}/${N} 与调度一致`)
-    : bad('README badge 门数漂移', badge ? badge[0] : '未找到 badge');
-  const cnMentions = [...readme.matchAll(/(\d+) 道 CI 门禁/g)].map((m) => Number(m[1]));
-  cnMentions.length > 0 && cnMentions.every((v) => v === N)
-    ? ok(`README「${N} 道 CI 门禁」全部一致（${cnMentions.length} 处）`)
-    : bad('README 中文门数宣称漂移', JSON.stringify(cnMentions));
-  const cnSum = readme.match(/顶层调度 (\d+)\/(\d+)/);
-  cnSum && Number(cnSum[1]) === N && Number(cnSum[2]) === N
-    ? ok(`README 顶层调度 ${N}/${N} 与调度一致`)
-    : bad('README 调度汇总数漂移', cnSum ? cnSum[0] : '未找到');
-
   const en = readFileSync(join(HERE, '..', '..', 'README_EN.md'), 'utf8');
-  const enMentions = [...en.matchAll(/\*\*(\d+) CI gates/g)].map((m) => Number(m[1]));
-  enMentions.length > 0 && enMentions.every((v) => v === N)
-    ? ok(`README_EN「${N} CI gates」全部一致（${enMentions.length} 处）`)
-    : bad('README_EN 门数宣称漂移', JSON.stringify(enMentions));
-  const enSum = en.match(/# (\d+)\/(\d+) gates/);
-  enSum && Number(enSum[1]) === N && Number(enSum[2]) === N
-    ? ok(`README_EN ${N}/${N} gates 与调度一致`)
-    : bad('README_EN 调度汇总数漂移', enSum ? enSum[0] : '未找到');
+  const nums = (text, re) => [...text.matchAll(re)].map((m) => Number(m[1]));
+  // 三个纯检查：返回失败说明数组（空 = 通过）；正例与负例共用同一函数
+  const cnIssues = (text) => {
+    const issues = [];
+    const sum = nums(text, /顶层调度 (\d+) 道/g);
+    if (sum.length === 0) issues.push('未找到「顶层调度 N 道」');
+    else if (sum.some((v) => v !== N)) issues.push(`顶层调度 ${sum.join('/')} ≠ ${N} 道`);
+    const body = nums(text, /顶层汇总 (\d+) 道/g);
+    if (body.some((v) => v !== N)) issues.push(`顶层汇总 ${body.join('/')} ≠ ${N} 道`);
+    const mentions = nums(text, /(\d+) 道 CI 门禁/g);
+    if (mentions.length === 0) issues.push('未找到「N 道 CI 门禁」');
+    else if (mentions.some((v) => v !== N)) issues.push(`「N 道 CI 门禁」出现 ${mentions.join('/')} ≠ ${N}`);
+    return issues;
+  };
+  const enIssues = (text) => {
+    const issues = [];
+    const cmd = nums(text, /#\s*(\d+) gates/g);
+    if (cmd.length === 0) issues.push('未找到测试命令注释「# N gates」');
+    else if (cmd.some((v) => v !== N)) issues.push(`测试命令注释 ${cmd.join('/')} ≠ ${N} gates`);
+    const mentions = nums(text, /(\d+) CI gates/g);
+    if (mentions.length === 0) issues.push('未找到「N CI gates」');
+    else if (mentions.some((v) => v !== N)) issues.push(`「N CI gates」出现 ${mentions.join('/')} ≠ ${N}`);
+    return issues;
+  };
+  // 徽章：图片与链接指向同一工作流文件；该文件真实存在且调度 run_ci_suite（真实目标，非静态宣称）
+  const badgeIssues = (text) => {
+    const m = text.match(/\[!\[[^\]]*\]\((https:\/\/github\.com\/[^)\s]+?\/actions\/workflows\/([^/)\s]+)\/badge\.svg[^)\s]*)\)\]\(([^)\s]+)\)/);
+    if (!m) return ['未找到真实 Actions 工作流徽章（图片须为 actions/workflows/<文件>/badge.svg）'];
+    const issues = [];
+    const imgBase = m[1].replace(/\/badge\.svg.*$/, '');   // 去掉 /badge.svg?branch=… 后缀再与链接比较
+    if (m[3] !== imgBase && m[3] !== imgBase + '/') issues.push(`徽章链接与图片不是同一工作流（${m[3]} ≠ ${imgBase}）`);
+    const wf = join(HERE, '..', '..', '.github', 'workflows', m[2]);
+    if (!existsSync(wf)) issues.push(`徽章指向的工作流文件不存在：.github/workflows/${m[2]}`);
+    else if (!readFileSync(wf, 'utf8').includes('run_ci_suite')) issues.push(`徽章指向的工作流不调度 run_ci_suite：.github/workflows/${m[2]}`);
+    return issues;
+  };
+  const judge = (label, issues) => { if (issues.length === 0) ok(label); else bad(label, issues.join('；')); };
+  judge(`README 徽章指向真实 Actions 工作流（图片/链接同文件，文件在位且调度 run_ci_suite）`, badgeIssues(readme));
+  judge(`README「顶层调度 ${N} 道」与正文门数全部一致`, cnIssues(readme));
+  judge(`README_EN 测试命令「# ${N} gates」与正文门数全部一致`, enIssues(en));
+
+  // 内存字符串负例：在真实 README 上做单点劣化，同一检查函数必须给出失败说明
+  const mustReject = (label, text, checker) => {
+    const issues = checker(text);
+    issues.length > 0 ? ok(`${label} → 被拒（${issues[0]}）`) : bad(`${label} 未被拒绝`);
+  };
+  // ① 改错数字
+  mustReject('README 负例·顶层调度门数 +1', readme.replace(/顶层调度 \d+ 道/, () => `顶层调度 ${N + 1} 道`), cnIssues);
+  mustReject('README 负例·正文「道 CI 门禁」−1', readme.replace(/\d+ 道 CI 门禁/, () => `${N - 1} 道 CI 门禁`), cnIssues);
+  mustReject('README_EN 负例·测试命令「# gates」+1', en.replace(/#\s*\d+ gates/, () => `# ${N + 1} gates`), enIssues);
+  mustReject('README_EN 负例·正文「CI gates」−1', en.replace(/\d+ CI gates/, () => `${N - 1} CI gates`), enIssues);
+  // ② 删除必要说明
+  mustReject('README 负例·删除「顶层调度 N 道」', readme.replace(/顶层调度 \d+ 道[^\n]*/, ''), cnIssues);
+  mustReject('README 负例·删除全部「N 道 CI 门禁」', readme.replace(/\d+ 道 CI 门禁/g, '若干道 CI 门禁'), cnIssues);
+  mustReject('README_EN 负例·删除测试命令「# N gates」', en.replace(/#\s*\d+ gates/, ''), enIssues);
+  mustReject('README 负例·删除徽章', readme.replace(/\[!\[[^\]]*\]\([^)\n]*\)\]\([^)\s]*\)[ \t]*/, ''), badgeIssues);
+  // ③ 改错徽章路径
+  mustReject('README 负例·徽章改指不存在的工作流', readme.replace(/workflows\/ci\.yml/g, 'workflows/ci-missing.yml'), badgeIssues);
+  mustReject('README 负例·只改徽章图片路径（图/链不一致）', readme.replace(/workflows\/ci\.yml\/badge\.svg/, 'workflows/ci-missing.yml/badge.svg'), badgeIssues);
+  mustReject('README 负例·换回静态 shields「N/N」徽章', readme.replace(/\[!\[[^\]]*\]\([^)\n]*\)\]\([^)\s]*\)/, () => `[![CI](https://img.shields.io/badge/CI-${N}%2F${N}-brightgreen)](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions)`), badgeIssues);
 }
 
 function tmpOut() { return join(HERE, `_schema_tmp_${process.pid}.stl`); }

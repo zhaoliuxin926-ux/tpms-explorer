@@ -52,6 +52,8 @@
   （判定用 `git cat-file | od -c` 或 GitHub API，严禁见乱码就 amend）。
 - 大文件资产（STL/ODB/网格）：specimens/* 已被 .gitignore 挡住（README 例外）——
   新大资产一律走文件中心，git 只管代码与文档。
+- **工位机 Node 25.2.1 三个坑（2026-12-20 实测）**：① `fs.cpSync` 递归复制到含中文的目标路径会生成乱码目录且不复制文件——复制用 `copyFileSync` 递归自写；② Playwright `waitForFunction(async () => …)` 的 Promise 不被等待即判真——等待逻辑放 Node 侧显式轮询；③ JS 块注释内不能出现 `E*/Es`（`*/` 提前闭合），用行注释。
+- `docs_consistency_check` 的链接巡检扫仓库内全部 `.md`（含 gitignored 的 `working/`）——在 `working/` 留存带相对链接的 `.md` 副本会让该门假红，副本用非 `.md` 扩展名。
 
 ## 交接文档通道（本批定案）
 

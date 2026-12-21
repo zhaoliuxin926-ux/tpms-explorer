@@ -622,6 +622,11 @@
   }
   .stat-summary:hover{background:rgba(255,255,255,.10);border-color:rgba(255,255,255,.22);color:#e9edf3}
   .stat-summary b{color:#e9edf3;font-weight:700}
+  /* 读数有效性标签（2026-12-20 第三轮）：预览估算 / 网格未闭合（读数未验收）/ 网格闭合（未审计）/ 交付已验收 / 网格未通过审计 */
+  .stat-validity{margin-left:2px;padding:0 7px;border-radius:999px;font-size:.64rem;line-height:1.6;border:1px solid rgba(255,255,255,.20);color:rgba(233,237,243,.85);white-space:nowrap}
+  .stat-validity.ok{border-color:rgba(74,222,128,.6);color:#bbf7d0}
+  .stat-validity.warn{border-color:rgba(251,191,36,.6);color:#fde68a}
+  .stat-validity.bad{border-color:rgba(248,113,113,.7);color:#fecaca}
   .stat-caret{transition:transform .2s;display:inline-block;font-size:.62rem}
   .stat-overlay.open .stat-caret{transform:rotate(90deg)}
   .stat-full{display:none;margin-top:5px}
@@ -1282,7 +1287,7 @@ window.addEventListener('error', function(e) {
         <div id="canvas-container"></div>
         <div class="loading" id="loading" role="status" aria-live="polite"><span class="sp"></span>重建曲面中…</div>
         <div class="stat-overlay" id="statbox">
-          <button class="stat-summary" id="stat-toggle" title="展开 / 收起工程指标"><span id="stat-mini">孔隙率 <b id="stat-porosity">—</b> · 材料 <b id="stat-material">—</b></span><span class="stat-caret">▸</span></button>
+          <button class="stat-summary" id="stat-toggle" title="展开 / 收起工程指标"><span id="stat-mini">孔隙率 <b id="stat-porosity">—</b> · 材料 <b id="stat-material">—</b></span><span class="stat-validity" id="stat-validity" role="status" aria-live="polite" hidden></span><span class="stat-caret">▸</span></button>
           <div class="stat-full" id="stats">顶点 <b id="stat-verts">—</b>　三角面 <b id="stat-tris">—</b><br>比表面积 <b id="stat-sv">—</b>　等效模量 <b id="stat-young">—</b><br>屈服强度 <b id="stat-sigma">—</b>　C1 <b id="stat-c1">—</b><br>渗透率 <b id="stat-perm">—</b>　平均孔径 <b id="stat-pore">—</b><br>迂曲度 <b id="stat-tort">—</b>　各向异性 <b id="stat-aniso">—</b><br>τ 几何 x/y/z <b id="stat-tort-xyz">—</b><br>Zener A · E(GPa) <b id="stat-zener">—</b><br>SEA <b id="stat-sea">—</b>　εd <b id="stat-epsd">—</b>　f1 <b id="stat-f1">—</b></div>
         </div>
         <div class="v-tools" role="toolbar" aria-label="视口工具栏">
@@ -1975,10 +1980,11 @@ window.addEventListener('error', function(e) {
           <button class="opt" data-container="cylinder">圆柱体容器<span class="o-sub">Cylinder</span></button>
         </div>
         <div class="field" style="margin-top:6px">
-          <div class="field-note">【C5 v9.0】外部 STL 保形容器：加载任意封闭流形网格（如解剖骨缺损段），TPMS 骨小梁自动贴壁填充（壁面高斯倒角）。非水密输入 fail-closed 拒绝；启用时端板自动禁用（互斥）；输出 STL 为归一化域 mm 尺寸。</div>
+          <div class="field-note">【C5 v9.0】外部 STL 保形容器：加载任意封闭流形网格（如解剖骨缺损段），TPMS 骨小梁自动贴壁填充（壁面高斯倒角）。非水密输入 fail-closed 拒绝；启用时端板自动禁用（互斥）；输出尺寸以原文件毫米为准（与周期数 / 显式总宽无关），移除后回到普通尺寸规则。</div>
           <input type="file" id="meshcont-file" accept=".stl" style="width:100%;font-size:.68rem;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
+          <button type="button" id="meshcont-remove" hidden aria-label="移除外部 STL 容器：尺寸回到周期数或显式总宽规则" style="margin-top:6px;font-size:.68rem;padding:4px 10px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14);cursor:pointer">移除容器</button>
           <div class="lbl" style="margin-top:6px"><span>壁面倒角宽度 blend</span><span class="val" id="meshcont-blend-value">0</span></div>
-          <input aria-label="目标孔隙率 P (%) 25" type="range" id="meshcont-blend" min="0" max="0.6" step="0.05" value="0">
+          <input aria-label="壁面倒角宽度 blend" type="range" id="meshcont-blend" min="0" max="0.6" step="0.05" value="0">
           <div class="field-note" id="meshcont-status"></div>
         </div>
         <div class="field">

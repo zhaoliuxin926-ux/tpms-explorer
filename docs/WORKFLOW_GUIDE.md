@@ -888,6 +888,7 @@ node tpms/agent/tpms.mjs cfd-post --q1 8.33e-9 --dp1 <pin1> --q2 8.33e-8 --dp2 <
 
 - `--kinematic`：直接吃 case 预埋输出的运动压差（mm²/s²）自动 ×10⁻⁶×ρ 转 Pa。
 - 单位制：case 为 mm 自洽口径（几何 mm + 物理量配套换算），README.md（zip 内）含完整跑法与坑清单。
+- 毫米尺度（2026-12-21）：`--container-mesh` 下 STL 按容器原文件毫米尺度导出，polyMesh 默认仍按「周期数 mm」既有约定（两者不同属已知差异）；加 `--physical-scale container` 可让 polyMesh（以及 `slice --container-mesh` 的层切）切到容器原文件尺度（wc 域全宽 = 最长轴 ÷ 0.95），`cfd-post --box-mm/--length-mm` 须同步改用该域宽。默认值 `periods`，旧行为不变。
 - 诚实边界：绝对值（ΔP/K_int/WSS）须带网格敏感性披露（未做网格收敛研究前不报 GCI）；WSS 带 10–30 mPa 为 3D 灌注培养促矿化量级（文献核验锚）。
 
 ### 38.4 UI 卡入口（v9.2）

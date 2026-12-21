@@ -407,15 +407,19 @@ iso = 0.0
 mesh = grid.contour([iso])
 
 # 【阶段 IV/v4.0】非欧度规映射（与 core/manifold-mapping.ts 逐式同源；identity 跳过）
-# 单位：mesh.points 为 mm；warp 在弧度域进行（rad = mm·2π/cellSize），R0 同尺度换算
+# 单位：mesh.points 为 mm。平台在 wc 域（[-π·k, π·k]，k = cell_size）上映射——radius 取 wc 原值、half = π·k
+# （main.ts applyGeometry），导出时顶点 × mm/wc（= width_mm ÷ 2π·k）。脚本先把 mm 换回 wc，映射后再换回 mm。
+# 【第三轮补做 2026-12-21】旧写法 K2R = 2π/width_mm（域被压成 [-π, π]）且 R0 再乘 K2R，cylinder/torus 的 half
+# 还多乘了 K2R（= 2π²，整圈卷曲只剩约 57°）：与平台导出的几何不一致（逐点对拍偏差达映射后尺寸的 17%–330%）。
 manifold_kind = '${safeId(state.manifold.kind)}'
 if manifold_kind != 'identity':
-    K2R = 2 * np.pi / width_mm
+    K2R = 2 * np.pi * cell_size / width_mm
     P = mesh.points * K2R
     x, y, z = P[:, 0], P[:, 1], P[:, 2]
+    half = np.pi * cell_size
     if manifold_kind == 'poincare':
         # 庞加莱双曲度规：r' = 2R0²r/(R0²−r²)，径向截断 0.95·R0 线性延拓保单射
-        R0 = ${state.manifold.radius} * K2R
+        R0 = ${state.manifold.radius}
         r = np.sqrt(x**2 + y**2 + z**2)
         r = np.maximum(r, 1e-12)
         rC = 0.95 * R0
@@ -426,20 +430,19 @@ if manifold_kind != 'identity':
         sc = rp / r
         P[:, 0] *= sc; P[:, 1] *= sc; P[:, 2] *= sc
     elif manifold_kind == 'hyperbolic':
-        R0 = ${state.manifold.radius} * K2R
+        R0 = ${state.manifold.radius}
         r = np.sqrt(x**2 + y**2 + z**2)
         r = np.maximum(r, 1e-12)
         sc = R0 * np.tan(r / R0 * np.pi / 4) / r
         P[:, 0] *= sc; P[:, 1] *= sc; P[:, 2] *= sc
     elif manifold_kind == 'cylinder':
-        half = np.pi * width_mm * K2R   # 平台 ctx.half 口径（弧度半幅；width_mm 物理总宽）
+        # x ∈ [-half, half] → θ ∈ [0, 2π)（域全长卷成一整圈，周期副本对齐）
         R0 = ${state.manifold.radius}
         theta = (x + half) / (2 * half) * 2 * np.pi
         rad = R0 + y
         P[:, 0] = rad * np.sin(theta); P[:, 1] = rad * np.cos(theta)
     elif manifold_kind == 'torus':
-        half = np.pi * cell_size * K2R
-        R0 = ${state.manifold.radius}; R2 = R0 * 0.4
+        R0 = ${state.manifold.radius}; R2 = R0 * 0.4   # 管径系数取平台默认 0.4（AppState.manifold 不携带 tubeRatio）
         u = (x + half) / (2 * half) * 2 * np.pi
         v = (y + half) / (2 * half) * 2 * np.pi
         tube = R2 + z; ring = R0 + tube * np.cos(v)
@@ -942,13 +945,16 @@ Zm = (pz / 2) * width_mm;
 
 % 【阶段 IV/v4.0】非欧度规映射（与 core/manifold-mapping.ts 同源；'identity' 跳过；
 % 径向族 poincare/hyperbolic 向量化，cylinder/torus/metric 见平台/Python 脚本）
+% 单位：Xm/Ym/Zm 为 mm；平台在 wc 域（[-π·k, π·k]，k = cell_size）上映射、radius 取 wc 原值——
+% 先把 mm 换回 wc（× 2π·k ÷ width_mm），映射后换回 mm。【第三轮补做 2026-12-21】旧写法 K2R = 2π/width_mm
+% 且 R0 乘 K2R（= 按 mm 取半径），与平台不一致；与 Python 脚本同一口径
 manifold_kind = '${safeId(state.manifold.kind)}';
 if ~strcmp(manifold_kind, 'identity') && (strcmp(manifold_kind, 'poincare') || strcmp(manifold_kind, 'hyperbolic'))
-    K2R = 2 * pi / width_mm;
+    K2R = 2 * pi * cell_size / width_mm;
     Xr = Xm * K2R; Yr = Ym * K2R; Zr = Zm * K2R;
     r = sqrt(Xr.^2 + Yr.^2 + Zr.^2); r = max(r, 1e-12);
     if strcmp(manifold_kind, 'poincare')
-        R0 = ${state.manifold.radius} * K2R;
+        R0 = ${state.manifold.radius};
         rC = 0.95 * R0;
         rcEff = min(rC, 0.999 * R0);
         fpc = 2 * R0^2 * rcEff / (R0^2 - rcEff^2);
@@ -956,7 +962,7 @@ if ~strcmp(manifold_kind, 'identity') && (strcmp(manifold_kind, 'poincare') || s
         rp = (r <= rC) .* (2 * R0^2 * r ./ max(R0^2 - r.^2, 1e-9)) + (r > rC) .* (fpc + fpC * (r - rC));
         sc = rp ./ r;
     else
-        R0 = ${state.manifold.radius} * K2R;
+        R0 = ${state.manifold.radius};
         sc = (R0 * tan(r / R0 * pi / 4)) ./ r;
     end
     Xm = (Xr .* sc) / K2R; Ym = (Yr .* sc) / K2R; Zm = (Zr .* sc) / K2R;

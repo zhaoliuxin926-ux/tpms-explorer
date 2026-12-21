@@ -7,8 +7,8 @@ import { effectiveMmFactor } from './units';
 import { cacheKey } from '../geometry/geo-cache';
 
 // meshCont 状态（由 main.ts 注入 getter）
-let meshContGetter: () => { tris: number; name: string; scale: number; blend: number } | null = () => null;
-export function setMeshContGetter(fn: () => { tris: number; name: string; scale: number; blend: number } | null): void {
+let meshContGetter: () => { tris: number; name: string; scale: number; blend: number; hash: string } | null = () => null;
+export function setMeshContGetter(fn: () => { tris: number; name: string; scale: number; blend: number; hash: string } | null): void {
   meshContGetter = fn;
 }
 
@@ -28,7 +28,9 @@ export function effWidthMm(s: Readonly<AppState>): number {
 
 export function meshContTag(): string {
   const meshCont = meshContGetter();
-  return meshCont ? `|MC${meshCont.tris}:${meshCont.name}:${meshCont.scale}:${meshCont.blend}` : '';
+  // 【2026-12-20 第三轮】键里带内容指纹：只凭三角数/文件名/scale 区分不了「同名、同三角数、同最长边、
+  // 不同形状」的两个容器——第二个会命中第一个的缓存几何。
+  return meshCont ? `|MC${meshCont.tris}:${meshCont.hash}:${meshCont.scale}:${meshCont.blend}` : '';
 }
 
 export function effectiveColoring(s: AppState): ColoringMode {

@@ -5,11 +5,14 @@
  *  A. 卡片存在且内嵌 grp-view（field 级，sect 计数零扰动——slicepv/radialgrad 先例）
  *  B. 内区族=当前曲面（默认 gyroid=gyroid）→ 同族守卫 toast（无预览）
  *  C. 切 Schwarz P + solid_network → 生成预览 → status ✓ 孔隙率读数（立方包络）+ 分区标签
- *  D. 导出 STL（HD R=96）→ download 事件 + 文件名含 region 与两族名
+ *  D. 导出 STL（HD R=96）→ 下载 + 文件名 + 与 CLI STL 回读对拍（尺寸、体积、面数）
  *  E. 退化锚 UI 语义：r 滑块端点（0.1/0.9 内不含 0/1）——守卫面与 CLI 一致（滑块不达端点）
  * CLI 同管线已由 probe_region.mjs 覆盖（退化场级锚+解析锚+可产域矩阵）；本门专注 UI 接线。
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -17,6 +20,27 @@ import { chromium } from 'playwright';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLATFORM_DIR = path.resolve(HERE, '../..');
 
+const runFile = promisify(execFile);
+
+// Read the actual binary STL, not the UI text or the CLI's JSON claims.
+function inspectSTL(buffer) {
+  const triangles = buffer.readUInt32LE(80);
+  if (!triangles || buffer.length !== 84 + 50 * triangles) throw new Error('无效二进制 STL');
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const coords = new Float64Array(9);
+  let vol6 = 0;
+  for (let i = 0; i < triangles; i++) {
+    for (let q = 0; q < 9; q++) {
+      const v = buffer.readFloatLE(96 + i * 50 + q * 4), axis = q % 3;
+      if (!Number.isFinite(v)) throw new Error('STL 顶点非有限值');
+      coords[q] = v;
+      min[axis] = Math.min(min[axis], v); max[axis] = Math.max(max[axis], v);
+    }
+    const [a,b,c,d,e,f,g,h,j] = coords;
+    vol6 += a * (e*j - f*h) + b * (f*g - d*j) + c * (d*h - e*g);
+  }
+  return { triangles, min, max, volume: Math.abs(vol6) / 6 };
+}
 const PORT = 4827;
 const server = spawn(process.execPath, [path.join(HERE, 'static-server.mjs'), String(PORT), path.join(PLATFORM_DIR, 'docs/platform')], { detached: true, stdio: 'ignore' });
 await new Promise(r => setTimeout(r, 900));
@@ -25,8 +49,10 @@ let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log('  ✓ ' + n); };
 const bad = (n, d = '') => { fail++; console.log('  ✗ ' + n + (d ? ' — ' + d : '')); };
 
-const browser = await chromium.launch({ channel: 'chrome', executablePath: process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined, args: ['--use-gl=swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+let browser;
 try {
+  const chromePath = process.env.TPMS_CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined);
+  browser = await chromium.launch({ ...(chromePath ? { executablePath: chromePath } : { channel: 'chrome' }), args: ['--use-gl=swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
   page.setDefaultTimeout(60000);
   await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -61,7 +87,7 @@ try {
   });
   await page.waitForTimeout(300);
   await page.evaluate(() => document.getElementById('rgn-gen')?.click());
-  await page.waitForFunction(() => (document.getElementById('rgn-status')?.textContent || '').includes('实测孔隙率'), { timeout: 90000 });
+  await page.waitForFunction(() => (document.getElementById('rgn-status')?.textContent || '').includes('实测孔隙率'), undefined, { timeout: 90000 });
   const stC = await page.evaluate(() => document.getElementById('rgn-status')?.textContent || '');
   /实测孔隙率\s[\d.]+%/.test(stC) && stC.includes('内区 diamond')
     ? ok(`C 分区生成预览 → ${stC.match(/✓[^—]+/)?.[0] ?? ''}`)
@@ -77,7 +103,33 @@ try {
   fname.includes('region-gyroid-diamond') && fname.endsWith('.stl')
     ? ok(`D HD STL 导出（${fname}）`)
     : bad('D 导出文件名', fname);
-  await page.waitForFunction(() => (document.getElementById('rgn-status')?.textContent || '').includes('STL 已导出'), { timeout: 120000 });
+  await page.waitForFunction(() => (document.getElementById('rgn-status')?.textContent || '').includes('STL 已导出'), undefined, { timeout: 120000 });
+  // Use the exact parameters selected in the browser for the CLI comparison.
+  const [radius, blend] = await page.evaluate(() => ['rgn-r', 'rgn-blend'].map(id => document.getElementById(id).value));
+  const periods = Number(fname.match(/-c(\d+)\.stl$/)?.[1]);
+  if (!(periods > 0)) throw new Error(`文件名未包含周期数: ${fname}`);
+  const dir = await mkdtemp(path.join(tmpdir(), 'tpms-region-stl-'));
+  try {
+    const out = path.join(dir, 'cli.stl');
+    await runFile(process.execPath, [
+      path.join(PLATFORM_DIR, 'tpms/agent/tpms.mjs'), 'mesh', '--type', 'gyroid', '--porosity', '0.6', '--mode', 'solid_network',
+      '--region-inner', 'diamond', '--region-r', radius, '--region-blend', blend,
+      '--periods', String(periods), '--resolution', '96', '--out', out,
+    ], { cwd: PLATFORM_DIR, timeout: 120000 });
+    const web = inspectSTL(await readFile(await dl.path())), cli = inspectSTL(await readFile(out));
+    const widths = cli.max.map((v, i) => v - cli.min[i]);
+    const near = (xs, ys) => xs.every((v, i) => Math.abs(v - ys[i]) < 1e-5);
+    // Node and browser may triangulate a few near-zero cells differently.
+    // Keep a tight count tolerance alongside the independent size and volume checks.
+    const countDelta = Math.abs(web.triangles / cli.triangles - 1);
+    const match = near(web.min, cli.min) && near(web.max, cli.max) && countDelta < 1e-4
+      && cli.volume > 0 && Math.abs(web.volume / cli.volume - 1) < 1e-5
+      && widths.every(w => Math.abs(w / periods - 1) < 0.02);
+    match ? ok(`D Web/CLI STL 一致：包围盒 ${widths.map(w => w.toFixed(3)).join(' × ')} mm，Web/CLI 面数 ${web.triangles}/${cli.triangles}，体积 ${cli.volume.toFixed(4)} mm³`)
+      : bad('D Web/CLI STL 尺寸或几何漂移', JSON.stringify({ web, cli, periods }));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
   // E. 滑块范围守卫语义（r 滑块 min=0.1/max=0.9 不达退化端点 0/1——CLI 端点仅供探针）
   const eRes = await page.evaluate(() => {
     const r = document.getElementById('rgn-r'), b = document.getElementById('rgn-blend');
@@ -89,10 +141,10 @@ try {
 } catch (e) {
   bad('浏览器流程异常', e instanceof Error ? e.message.slice(0, 120) : String(e));
 } finally {
-  await browser.close().catch(() => {});
+  await browser?.close().catch(() => {});
   try { server.kill(); } catch { /* 忽略 */ }
 }
 
 console.log(`\n== RESULT: ${pass} PASS / ${fail} FAIL ==`);
-if (pass < 6) { console.error(`GUARD FAIL: ${pass} < 6`); process.exit(1); }
+if (pass < 7) { console.error(`GUARD FAIL: ${pass} < 7`); process.exit(1); }
 process.exit(fail ? 1 : 0);

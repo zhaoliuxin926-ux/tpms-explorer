@@ -203,11 +203,39 @@ console.log('\n[E] gyroid 真实网格（R=16）');
     let js = null, jm = null;
     try { js = JSON.parse(rs.stdout); } catch { /* */ }
     try { jm = JSON.parse(rm.stdout); } catch { /* */ }
-    const meshVol = js && jm && jm.envelopeVolume ? (1 - jm.porosityEstimate) * jm.envelopeVolume : NaN;
+    // 【2026-12-20 第三轮】mesh 命令已按容器原文件毫米尺度报告包络与孔隙率（envelopeVolume = 容器封闭体积 mm³）；slice 按任务书
+    // T1-3 保留既有兼容口径「voxel 域全宽 = periods mm」并披露尺度来源。两者不再同尺度：先按两侧 JSON 披露的域宽把 mesh 实体
+    // 体积换算到 slice 口径再比（因子 = periods ÷ 容器原文件域宽 2d，取自披露字段并与解析值互核，不是自由参数）。
+    // 旧断言（直接比体积）在修复前成立，只因 mesh 的包络也用 legacy 尺度；修复后直接比较的失败证据：第三轮运行目录
+    // logs/t4f-run-ci-suite.log（F5 dev=99.91%，slice=1.434 mesh=1642.288）。容差 3% 未动。
+    const ps = js && js.physicalScale, pc = jm && jm.container, co = ps && ps.containerOriginal;
+    const domainMm = 2 * RR / 0.95;   // 容器最长轴 20 mm → d = RR/0.95，域宽 2d
+    const kScale = co && co.domainWidthMm > 0 ? ps.domainWidthMm / co.domainWidthMm : NaN;
+    const scaleOk = !!(ps && pc && co && ps.source === 'periods-convention' && pc.source === 'external-stl'
+      && Math.abs(ps.domainWidthMm - 2) <= 1e-12                                   // slice 口径：域全宽 = periods mm
+      && Math.abs(co.domainWidthMm - domainMm) <= 1e-9                             // slice 披露的容器域宽 = 解析 2d
+      && Math.abs(pc.domainWidthMm - co.domainWidthMm) <= 1e-9                     // mesh 与 slice 披露同一容器尺度
+      && Math.abs(2 * Math.PI * jm.scaleMmPerWc - pc.domainWidthMm) <= 1e-9        // mesh：mm/wc = d/π
+      && Math.abs(kScale - 2 / domainMm) <= 1e-12);                                // 换算因子 = periods ÷ 2d
+    const meshVol = scaleOk && jm.envelopeVolume ? (1 - jm.porosityEstimate) * jm.envelopeVolume * Math.pow(kScale, 3) : NaN;
     const dev = js && Number.isFinite(meshVol) ? Math.abs(js.slicedVolumeMm3 - meshVol) / meshVol : NaN;
     check('F5 C5 mesh 容器直接层切 ≡ mesh 发散×散度包络（SDF 区间裁剪 ≤3%）',
-      rs.status === 0 && js && Number.isFinite(meshVol) && dev <= 0.03,
-      'dev=' + (Number.isFinite(dev) ? (dev * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (js ? js.slicedVolumeMm3.toFixed(3) : '?') + ' mesh=' + (Number.isFinite(meshVol) ? meshVol.toFixed(3) : '?'));
+      rs.status === 0 && scaleOk && js && Number.isFinite(meshVol) && dev <= 0.03,
+      'dev=' + (Number.isFinite(dev) ? (dev * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (js ? js.slicedVolumeMm3.toFixed(3) : '?')
+      + ' mesh→slice=' + (Number.isFinite(meshVol) ? meshVol.toFixed(3) : '?')
+      + '（mesh 容器口径 ' + (jm && jm.envelopeVolume ? ((1 - jm.porosityEstimate) * jm.envelopeVolume).toFixed(3) : '?') + ' mm³ × (' + (Number.isFinite(kScale) ? kScale.toFixed(6) : '?') + ')³；尺度披露' + (scaleOk ? '一致' : '不一致'));
+    // 【2026-12-21 补做批】--physical-scale container：层切与 mesh 同为容器原文件毫米尺度，直接比较（不再手工换算）
+    const rc = run('slice', '--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--layers', '160', '--container-mesh', stl, '--physical-scale', 'container', '--out', pre + '_c', '--json');
+    let jc = null;
+    try { jc = JSON.parse(rc.stdout); } catch { /* */ }
+    const meshVolContainer = jm && jm.envelopeVolume ? (1 - jm.porosityEstimate) * jm.envelopeVolume : NaN;
+    const devC = jc && Number.isFinite(meshVolContainer) ? Math.abs(jc.slicedVolumeMm3 - meshVolContainer) / meshVolContainer : NaN;
+    const alignOk = !!(jc && pc && jc.physicalScale.source === 'external-stl-container' && Math.abs(jc.physicalScale.domainWidthMm - pc.domainWidthMm) <= 1e-9);
+    check('F5b C5 mesh 容器层切 --physical-scale container ≡ mesh 发散×散度包络（同尺度直接比较 ≤3%）',
+      rc.status === 0 && alignOk && Number.isFinite(devC) && devC <= 0.03,
+      'dev=' + (Number.isFinite(devC) ? (devC * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (jc ? jc.slicedVolumeMm3.toFixed(3) : '?')
+      + ' mesh=' + (Number.isFinite(meshVolContainer) ? meshVolContainer.toFixed(3) : '?') + ' mm³；尺度披露' + (alignOk ? '同为容器原文件' : '不一致'));
+    if (jc) { try { unlinkSync(jc.file); } catch { /* */ } }
     if (js) { try { unlinkSync(js.file); unlinkSync(pre + '_m.stl'); unlinkSync(stl); } catch { /* */ } }
   }
 }

@@ -97,6 +97,8 @@ try {
   const header = buf.toString('latin1', 0, 80);
   const n = buf.readUInt32LE(80);
   header.startsWith('TPMS Explorer binary STL; units=mm') ? ok('STL 头含 units=mm 单位声明') : bad('STL 头', header.slice(0, 40));
+  // 【第三轮补做 2026-12-21】头注写明实际换算因子（mm/wc）：默认口径 1 周期 = 1 mm ⇒ mm/wc = 周期数 ÷ 2π（独立算，不读报告值）
+  header.includes(`mm per wc=${(j1.periods / (2 * Math.PI)).toFixed(6)}`) ? ok('STL 头写明 mm/wc 换算因子') : bad('STL 头换算因子', header.slice(0, 80));
   n === j1.triCount ? ok(`STL 三角数 = 报告值（${n}）`) : bad('三角数不符', `${n} vs ${j1.triCount}`);
   const edges = new Map(); // 无向边（字节级顶点配对）→ [正向, 反向]；定长 hex key 防 0x7C 分隔符碰撞
   for (let t = 0; t < n; t++) {
@@ -204,6 +206,9 @@ rmSync(stlPath, { force: true });
   let jv = null;
   try { jv = JSON.parse(rv.stdout); } catch { /* 忽略 */ }
   rv.status === 0 && jv?.verdict === 'pass' && jv?.attempts?.at(-1)?.checks?.water_tightness?.pass === true
+    && jv.rounds === jv.attempts.length && jv.resolutionUsed === jv.attempts.at(-1).resolution
+    && jv.attempts.every((a, i) => a.round === i + 1 && Number.isFinite(a.iso))
+    && jv.attempts.at(-1).checks.physics_range?.pass === true
     ? ok('verify 好方案 PASS（钻石 R96，升档闭环）') : bad('verify 好方案', (rv.stderr || '').slice(-80));
   const dBad = join(tmpdir(), `tpms_selftest_vfy_bad_${process.pid}.json`);
   writeFileSync(dBad, JSON.stringify({ type: 'gyroid', porosity: 1.5 }));

@@ -1,7 +1,11 @@
-import type { AppState } from '../types';
+import type { AppState, FrameTier, FrameMeta } from '../types';
 
-/** Geometry 结果 LRU 缓存：参数回退时瞬间恢复 */
-export interface GeoCacheEntry {
+/**
+ * Geometry 结果 LRU 缓存：参数回退时瞬间恢复。
+ * 【2026-12-20 第三轮 T2】条目自带版本字段（FrameMeta：实际 R / 档位 / iso 来源 / 校正状态 + mmPerWc 尺度）：
+ * 命中时逐项核对，不能仅凭键里相同的 R 认定版本一致。
+ */
+export interface GeoCacheEntry extends FrameMeta {
   positions: Float32Array;
   normals: Float32Array;
   indices: Uint32Array;
@@ -10,9 +14,36 @@ export interface GeoCacheEntry {
   /** Worker-side observables needed to restore stats on a cache hit. */
   porosityEstimate: number;
   meshSolidFraction: number | null;
+  /** 网格是否闭合（统一绕向时的边配对）；false 时 meshSolidFraction 只是估计 */
+  meshClosed?: boolean;
   isoUsed: number;
   surfaceArea?: number;
   envelopeVolume?: number;
+  /** 该帧指标所用的 wc→mm 因子（外部容器 = domain.scale/π；内建容器 = effectiveMmFactor） */
+  mmPerWc: number;
+}
+
+const TIER_RANK: Record<FrameTier, number> = { preview: 0, l2: 1, hd: 2, export: 3 };
+/** 档位序：数值越大越正式（preview < l2 < hd < export） */
+export function frameTierRank(tier: FrameTier): number {
+  return TIER_RANK[tier];
+}
+
+/**
+ * 缓存条目是否对得上当前请求：实际 R、iso 与 mm 尺度都必须与请求一致。
+ * 版本字段缺失或不相符即视为过期（调用方删除重算），不得复用。
+ */
+export function cachedFrameValid(
+  e: GeoCacheEntry | undefined,
+  R: number,
+  mmPerWc: number,
+): e is GeoCacheEntry {
+  return !!e
+    && e.resolution === R
+    && Number.isFinite(e.isoUsed)
+    && typeof e.mmPerWc === 'number'
+    && Number.isFinite(e.mmPerWc)
+    && Math.abs(e.mmPerWc - mmPerWc) <= 1e-12 * Math.max(1, Math.abs(mmPerWc));
 }
 
 export const geoCache = new Map<string, GeoCacheEntry>();

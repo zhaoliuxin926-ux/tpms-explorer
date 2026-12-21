@@ -36,6 +36,9 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
       envelopeVolume: result.envelopeVolume,
       svRatio: result.svRatio,
       meshSolidFraction: result.meshSolidFraction,
+      rawIndexSolidFraction: result.rawIndexSolidFraction,
+      meshClosed: result.meshClosed,
+      mmPerWc: result.mmPerWc,
       nmEdgeCount: result.nmEdgeCount,
       buildTimeMs: performance.now() - t0,
     };

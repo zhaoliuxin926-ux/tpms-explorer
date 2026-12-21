@@ -3,6 +3,7 @@
  * 同网格下体积仅为 ASCII 的约 1/5–1/10，切片软件加载更快。
  */
 import { downloadBlob } from './download';
+import { orientSurface } from '../geometry/mesh-orientation';
 
 /**
  * 生成二进制 STL 字节流（与下载解耦，供 .verify/parity_math.mjs 直接断言）。
@@ -12,8 +13,8 @@ import { downloadBlob } from './download';
  * 顶点法线独立判向会把局部一致的缠绕打碎（实测恶化 ~5×），已废弃。
  * 法线行始终写归一化几何法线（与缠绕严格自洽，Abaqus/COMSOL 重建实体依赖此约定）。
  *
- * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor），
- *              使导出模型总宽 = cellSize mm（meshCont 时用其归一化 scale）。默认 1。
+ * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor / resolveMmPerWc，单位 mm/wc）：
+ *              导出顶点 = wc × scale，wc 域全宽 = 2π·scale mm（自动口径下 = 周期数 mm；显式总宽、外部容器下不同）。默认 1。
  * @param normals 已废弃（保留签名兼容）：定向改由 orientConsistently 全局传播保证
  */
 export function buildBinarySTL(
@@ -29,8 +30,9 @@ export function buildBinarySTL(
   const buf = new ArrayBuffer(headerSize + 4 + triCount * triSize);
   const dv = new DataView(buf);
 
-  // header：写入单位与参数提示（C 样式截断到 80 字节）
-  const header = 'TPMS Explorer binary STL; units=mm; scale=uniform (cellSize or normalized)';
+  // header：写入单位与换算因子（C 样式截断到 80 字节）。
+  // 【第三轮补做 2026-12-21】旧文案「cellSize or normalized」在显式总宽 / 外部容器下不成立，改为写明实际 mm/wc
+  const header = `TPMS Explorer binary STL; units=mm; scale=uniform (mm per wc=${scale.toFixed(6)})`;
   for (let i = 0; i < header.length && i < headerSize; i++) dv.setUint8(i, header.charCodeAt(i));
   dv.setUint32(headerSize, triCount, true);
 
@@ -125,73 +127,13 @@ export type CfdPatchName = 'inlet' | 'outlet' | 'sides' | 'wall';
  * 方向相同者异色，即需翻转；着色只依赖原始拓扑，无中途状态过期）→
  * ③应用翻转 → ④发散体积为负则整体再翻（统一外向法线约定）。
  * 封闭流形（网格管线保证 open=nm=0）上 misoriented 由构造归零。
+ *
+ * 【2026-12-20】实现抽为共享纯几何模块 geometry/mesh-orientation.ts（typed array 半边哈希；
+ * surface-nets 的网格实测体积共用同一份绕向规则）。单分量封闭网格的输出与原 Map 实现逐位相同；
+ * 多分量网格改为逐分量取外向并按嵌套深度定号（原实现只保证总量的符号）。
  */
 function orientConsistently(positions: Float32Array, indices: Uint32Array): Uint32Array {
-  const triCount = indices.length / 3;
-  const out = indices.slice();
-  if (triCount === 0) return out;
-  const vertCount = positions.length / 3;
-
-  const edgeMap = new Map<number, Array<{ t: number; rev: boolean }>>();
-  for (let t = 0; t < triCount; t++) {
-    for (let e = 0; e < 3; e++) {
-      const a = indices[t * 3 + e], b = indices[t * 3 + (e + 1) % 3];
-      if (a === b) continue;
-      const rev = a > b;
-      const key = rev ? b * vertCount + a : a * vertCount + b;
-      let rec = edgeMap.get(key);
-      if (!rec) { rec = []; edgeMap.set(key, rec); }
-      if (rec.length < 2) rec.push({ t, rev });
-    }
-  }
-
-  const color = new Int8Array(triCount).fill(-1);
-  const queue = new Int32Array(triCount);
-  for (let seed = 0; seed < triCount; seed++) {
-    if (color[seed] !== -1) continue;
-    color[seed] = 0;
-    let head = 0, tail = 0;
-    queue[tail++] = seed;
-    while (head < tail) {
-      const t = queue[head++];
-      for (let e = 0; e < 3; e++) {
-        const a = indices[t * 3 + e], b = indices[t * 3 + (e + 1) % 3];
-        if (a === b) continue;
-        const key = a > b ? b * vertCount + a : a * vertCount + b;
-        const rec = edgeMap.get(key);
-        if (!rec || rec.length !== 2) continue;
-        const other = rec[0].t === t ? rec[1] : rec[0];
-        if (color[other.t] !== -1) continue;
-        // 共享边上两三角原始方向相同 ⇒ 局部定向冲突 ⇒ 邻接三角需翻转
-        color[other.t] = (other.rev === (a > b)) ? color[t] ^ 1 : color[t];
-        queue[tail++] = other.t;
-      }
-    }
-  }
-
-  for (let t = 0; t < triCount; t++) {
-    if (color[t] === 1) {
-      const tmp = out[t * 3 + 1];
-      out[t * 3 + 1] = out[t * 3 + 2];
-      out[t * 3 + 2] = tmp;
-    }
-  }
-
-  let vol6 = 0;
-  for (let t = 0; t < triCount; t++) {
-    const i0 = out[t * 3] * 3, i1 = out[t * 3 + 1] * 3, i2 = out[t * 3 + 2] * 3;
-    vol6 += positions[i0] * (positions[i1 + 1] * positions[i2 + 2] - positions[i1 + 2] * positions[i2 + 1])
-      + positions[i0 + 1] * (positions[i1 + 2] * positions[i2] - positions[i1] * positions[i2 + 2])
-      + positions[i0 + 2] * (positions[i1] * positions[i2 + 1] - positions[i1 + 1] * positions[i2]);
-  }
-  if (vol6 < 0) {
-    for (let t = 0; t < triCount; t++) {
-      const tmp = out[t * 3 + 1];
-      out[t * 3 + 1] = out[t * 3 + 2];
-      out[t * 3 + 2] = tmp;
-    }
-  }
-  return out;
+  return orientSurface(positions, positions.length / 3, indices, indices.length / 3).indices;
 }
 
 const PATCH_ORDER: readonly CfdPatchName[] = ['inlet', 'outlet', 'sides', 'wall'];

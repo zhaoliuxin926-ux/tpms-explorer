@@ -101,7 +101,11 @@ function runStep(name, script) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (extra) tail += `\n[runStep] ${extra}`;
+      if (extra) {
+        const detail = '[runStep] ' + script + ': ' + extra;
+        tail += '\n' + detail;
+        if (!ok) console.error(detail);
+      }
       // 汇总行兼容两种格式："RESULT: X PASS / Y FAIL" 与 "PASS X / Y"
       const m = tail.match(/RESULT:\s*(\d+)\s*PASS\s*\/\s*(\d+)\s*FAIL/) || tail.match(/PASS (\d+) \/ (\d+)/);
       const summary = m ? `${m[1]} PASS / ${m[2]} FAIL` : (ok ? 'exit=0' : `exit=${code ?? 'n/a'}`);
@@ -130,10 +134,10 @@ const SCHEDULE = [
   ['endplate_audit 端板专项（水密/满填/体积增量）', '端板审计', 'endplate_audit.mjs'],
   ['micro_physics_audit 迂曲度+各向异性刚度', '微物理审计', 'micro_physics_audit.mjs'],
   ['hybrid_audit 多相混合（水密/极限/双语言残差，9断言）', '混合审计', 'hybrid_audit.mjs'],
-  ['industrial_export_audit 工业格式（GLB+3MF+VTK/VTI，24 断言）', '工业格式审计', 'industrial_export_audit.mjs'],
+  ['industrial_export_audit 工业格式（GLB+3MF+VTK/VTI，25 断言）', '工业格式审计', 'industrial_export_audit.mjs'],
   ['custom_equation_audit 自定义公式沙箱（AST+AD+代码生成）', '自定义公式审计', 'custom_equation_audit.mjs'],
   ['homogenization_audit RVE 均质化+方向模量', '均质化审计', 'homogenization_audit.mjs'],
-  ['manifold_audit 非欧度规空间映射（14断言）', '流形映射审计', 'manifold_audit.mjs'],
+  ['manifold_audit 非欧度规空间映射（21断言）', '流形映射审计', 'manifold_audit.mjs'],
   ['redteam_matrix_audit 红队极端工况矩阵', '红队矩阵审计', 'redteam_matrix_audit.mjs'],
   ['webgpu_parity_audit WebGPU 数学同源（门13，119断言基线；真GPU环境+2=121——[I] WGSL真执行）', 'WebGPU 同源审计', 'webgpu_parity_audit.mjs'],
   ['periodic_rve_audit 周期性RVE/PBC（门14）', '周期RVE审计', 'periodic_rve_audit.mjs'],
