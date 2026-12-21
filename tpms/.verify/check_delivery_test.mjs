@@ -614,10 +614,11 @@ function toLegacy(report) {
   }
   const lawE = (type, porosity) => { const L = srcLaw(type); const rho = 1 - porosity; return L.map ? L.C1 * Math.pow(L.map[0] * Math.pow(rho, L.map[1]), L.n) : L.C1 * rho * rho; };
   const stlOf = (sample) => readFileSync(path.join(work, 's2', sample, 's.stl'));
-  /** 由 CLI 小样 STL 合成交付包三件（design.json / STL / manifest.json），字段结构同真实浏览器包 */
-  function packageParts({ type = 'gyroid', pct = 60, periods = 2, stl = stlOf('base'), state = {}, size = {}, prov = {}, metrics, designPatch = {} }) {
+  /** 由 CLI 小样 STL 合成交付包三件（design.json / STL / manifest.json），字段结构同真实浏览器包。
+   *  envelope = 孔隙率分母（立方体默认 L³；圆柱传 πL³/4；外部容器传原文件体积），container = 清单 container 段（仅外部容器包有） */
+  function packageParts({ type = 'gyroid', pct = 60, periods = 2, stl = stlOf('base'), state = {}, size = {}, prov = {}, metrics, designPatch = {}, envelope = null, container = null }) {
     const a = analyzeStl(stl);
-    const porosity = 1 - Math.abs(a.signedVolume) / periods ** 3;
+    const porosity = 1 - Math.abs(a.signedVolume) / (envelope ?? periods ** 3);
     const stlName = `tpms-${type}-p${pct}-solid_network.stl`;
     const design = { format: 'tpms-design/1.0', platform: 'TPMS Explorer v1.3.0', savedAt: '2026-12-20T00:00:00.000Z', state: {
       type, model: 'surface', structureMode: 'solid_network', containerShape: 'cube', porosity: pct, cellSize: periods, material: 'tc4', endplateMm: 0,
@@ -626,9 +627,10 @@ function toLegacy(report) {
     const manifest = {
       format: 'tpms-delivery/1.0', platform: 'TPMS Explorer v1.3.0', savedAt: '2026-12-20T00:00:00.000Z',
       sizeContract: { totalWidthMm: periods, periods, cellSizeMm: 1, convention: 'UI「1 周期=1mm」', ...size },
+      ...(container ? { container } : {}),
       meshAudit: { openEdges: 0, nonManifoldEdges: 0, degenTris: 0, note: '交付门=与 CLI 同口径，任一非零不交付（此包已通过）' },
       modelProvenance: { type, structureMode: 'solid_network', containerShape: 'cube', material: 'tc4', resolution: 48, isoUsed: 0, exactSolver: true,
-        meshHash: `abc123-${a.vertexCount}`, metrics: metrics === undefined ? { svRatio: 1, gibsonAshbyE: lawE(type, porosity), C1: srcLaw(type).C1, permeability_mm2: 0 } : metrics, note: '', ...prov },
+        meshHash: `abc123-${a.vertexCount}`, porosityMesh: porosity, metrics: metrics === undefined ? { svRatio: 1, gibsonAshbyE: lawE(type, porosity), C1: srcLaw(type).C1, permeability_mm2: 0 } : metrics, note: '', ...prov },
       importHint: '', files: [
         { name: 'design.json', bytes: designBuf.length, sha256_16: sha16(designBuf) },
         { name: stlName, bytes: stl.length, sha256_16: sha16(stl) }],
@@ -709,15 +711,42 @@ function toLegacy(report) {
     const zip = buildStoredZip([{ name: 'design.json', data: other.design }, { name: base.stlName, data: base.stl }, { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) }]);
     expectZip(save('设计换版', zip), 3, [['zip.crc', 'pass'], ['zip.manifest', 'pass'], ['zip.design_vs_manifest', 'fail', /周期数：清单 2 ≠ 设计 3/]]);
   });
-  check('E6 外部容器：清单总宽为空 → 不按周期推断；zip.scope/stl.size/zip.metrics_claim 均 unsupported，退出 4', () => {
+  check('E6 外部容器（旧格式：清单总宽为空且无 container 段）→ 不按周期推断；zip.scope/stl.size/zip.metrics_claim 均 unsupported，退出 4', () => {
     const p = packageParts({ state: { containerShape: 'mesh' }, size: { totalWidthMm: null, cellSizeMm: null, convention: '外部 STL 容器口径' }, prov: { containerShape: 'mesh' } });
     const j = expectZip(save('外部容器', buildStoredZip(membersOf(p))), 4, [['zip.design_vs_manifest', 'pass'], ['zip.scope', 'unsupported', /外部 STL 容器/], ['stl.size', 'unsupported', /总宽不可核对/], ['stl.porosity_disclosure', 'unsupported'], ['zip.metrics_claim', 'unsupported']]);
     assert.equal(j.facts.design.sizeMm, null);
     assert.equal(j.counts.fail, 0);
+    // 有 container 段但字段不全（缺体积）同样不猜：仍是退出 4，且提示缺哪些字段
+    const partial = packageParts({ state: { containerShape: 'mesh' }, size: { totalWidthMm: null, cellSizeMm: null, convention: '外部 STL 容器口径' }, prov: { containerShape: 'mesh' },
+      container: { source: 'external-stl', file: 'box2.stl', fingerprint: '0123456789abcdef', extentsMm: [2, 2, 2] } });
+    expectZip(save('外部容器 段不全', buildStoredZip(membersOf(partial))), 4, [['zip.scope', 'unsupported', /container 段字段不全或非法/], ['stl.size', 'unsupported']]);
   });
-  check('E6b 圆柱容器交付包：工具明确标为未支持（本工具未实现圆柱口径核对）→ 退出 4，不按立方体口径下结论', () => {
-    const p = packageParts({ stl: stlOf('cyl'), state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder' } });
-    expectZip(save('圆柱包', buildStoredZip(membersOf(p))), 4, [['zip.design_vs_manifest', 'pass'], ['zip.scope', 'unsupported', /圆柱容器/], ['stl.size', 'unsupported'], ['stl.porosity_disclosure', 'unsupported'], ['zip.metrics_claim', 'unsupported']]);
+  const CYL_L = 2, CYL_ENV = (Math.PI * CYL_L ** 3) / 4; // 圆柱小样：直径 = 高度 = 清单总宽 2 mm（CLI R64 gyroid 60% k2）
+  check('E6b 圆柱容器交付包：按圆柱口径验收（直径 × 2 与高度 = 总宽、截面圆、包络 πL³/4），退出 0；清单未记录 porosityMesh 时该项 not_applicable', () => {
+    const p = packageParts({ stl: stlOf('cyl'), envelope: CYL_ENV, state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder', resolution: 64 } });
+    const j = expectZip(save('圆柱包', buildStoredZip(membersOf(p))), 0, [['zip.scope', 'pass', /圆柱容器/], ['stl.size', 'pass'], ['stl.cross_section', 'pass'], ['stl.porosity_manifest', 'pass'], ['zip.metrics_claim', 'pass']]);
+    assert.equal(j.checks.length, 19, `圆柱包检查项数：${j.checks.map((c) => c.id).join(',')}`);
+    assert.ok(j.checks.every((c) => c.status === 'pass'), JSON.stringify(j.checks.filter((c) => c.status !== 'pass').map((c) => [c.id, c.status])));
+    assert.match(byId(j)['stl.size'].title, /圆柱直径 × 2 与高度均为清单总宽 2 mm/, '尺寸项须按圆柱口径命名');
+    assert.match(byId(j)['stl.porosity_manifest'].title, /分母 πL³\/4 = /, '孔隙率一致性项须写明分母口径');
+    const cyl = j.facts.cylinder;
+    assert.ok(Math.abs(cyl.envelopeMm3 - CYL_ENV) <= 1e-12 && cyl.diameterMm === CYL_L && cyl.heightMm === CYL_L, JSON.stringify(cyl));
+    assert.match(j.facts.porosity.envelope, /^πL³\/4 = 6\.283（L = 2\.000000 mm）/, `孔隙率分母口径须写明 πL³/4：${j.facts.porosity.envelope}`);
+    assert.ok(Math.abs(cyl.maxRadialMm - CYL_L / 2) <= (3 * CYL_L) / 64, `径向最大距离 ${cyl.maxRadialMm} 应 ≈ 半径`);
+    const noPm = expectZip(save('圆柱包 无 porosityMesh', buildStoredZip(membersOf(packageParts({ stl: stlOf('cyl'), envelope: CYL_ENV, state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder', resolution: 64, porosityMesh: undefined } })))),
+      0, [['stl.porosity_manifest', 'not_applicable'], ['stl.cross_section', 'pass']]);
+    assert.equal(noPm.counts.fail, 0);
+  });
+  check('E6c 圆柱包的清单孔隙率与 E*/Es 误按立方体分母 L³（平台分母口径写错）→ stl.porosity_manifest 与 zip.metrics_claim fail，几何各项仍 pass，退出 3', () => {
+    const p = packageParts({ stl: stlOf('cyl'), state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder', resolution: 64 } }); // 默认分母 = 周期数³ = L³
+    const j = expectZip(save('圆柱包 立方体分母', buildStoredZip(membersOf(p))), 3, [['stl.size', 'pass'], ['stl.cross_section', 'pass'], ['stl.porosity_manifest', 'fail', /分母口径或几何不一致/], ['zip.metrics_claim', 'fail', /隐含孔隙率与这份 STL 相差/]]);
+    assert.deepEqual(j.checks.filter((c) => c.status === 'fail').map((c) => c.id), ['stl.porosity_manifest', 'zip.metrics_claim']);
+  });
+  check('E6d 立方体几何标成圆柱容器 → stl.cross_section fail（截面不是该直径的圆），stl.size 仍 pass（三轴跨度相同，仅凭跨度抓不出），退出 3', () => {
+    // 指标与清单孔隙率不在本案核对范围（置空），只看几何
+    const p = packageParts({ state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder', resolution: 48, porosityMesh: undefined }, metrics: null });
+    const j = expectZip(save('圆柱包 实为立方体', buildStoredZip(membersOf(p))), 3, [['stl.size', 'pass'], ['stl.cross_section', 'fail', /截面不是该直径的圆/]]);
+    assert.deepEqual(j.checks.filter((c) => c.status === 'fail').map((c) => c.id), ['stl.cross_section']);
   });
   check('E7 目录穿越与绝对路径成员名 → zip.structure fail，退出 3', () => {
     expectZip(save('目录穿越', buildStoredZip([...membersOf(base), { name: '../evil.txt', data: Buffer.from('x') }, { name: '/etc/passwd', data: Buffer.from('x') }])),
@@ -754,6 +783,56 @@ function toLegacy(report) {
     const drift = packageParts({ metrics: { gibsonAshbyE: base.manifest.modelProvenance.metrics.gibsonAshbyE, C1: 0.95 } });
     expectZip(save('C1 漂移', buildStoredZip(membersOf(drift))), 4, [['zip.metrics_claim', 'unsupported', /标定常数/]]);
     expectZip(save('无指标', buildStoredZip(membersOf(packageParts({ metrics: null })))), 0, [['zip.metrics_claim', 'not_applicable']]);
+  });
+  // 外部 STL 容器 = 2 mm 立方盒（与第三轮真实样件同构：容器原文件不随包，清单 container 段记录外形 / 体积 / 指纹；wc 域全宽 = 最长轴 ÷ 0.95）
+  const CONT = Object.freeze({ source: 'external-stl', file: 'box2.stl', fingerprint: '0123456789abcdef', extentsMm: [2, 2, 2], centerMm: [0, 0, 0], volumeMm3: 8,
+    mmPerPhys: (2 / 0.95) / 2, mmPerWc: (2 / 0.95) / (2 * Math.PI), note: '外部 STL 容器口径：原文件不在交付包内，导入后需重新上传同一容器文件' });
+  const CONT_SIZE = Object.freeze({ totalWidthMm: null, periods: 2, cellSizeMm: (2 / 0.95) / 2, domainWidthMm: 2 / 0.95, mmPerWc: CONT.mmPerWc, convention: '外部 STL 容器口径：几何按容器原文件毫米尺度换算（mm/wc = domain.scale/π）' });
+  const CONT_NOT_CAPTURED = 'customContainerStl：自定义容器 STL 原文件不在设计文件内——导入后需重新上传容器';
+  const contPkg = (over = {}) => {
+    const { stl = stlOf('base'), container = CONT, size = CONT_SIZE, prov = {}, designPatch = {}, ...rest } = over;
+    return packageParts({ stl, envelope: container.volumeMm3, container, size, state: { containerShape: 'mesh' }, prov: { containerShape: 'mesh', ...prov },
+      designPatch: { notCaptured: [CONT_NOT_CAPTURED], ...designPatch }, ...rest });
+  };
+  const failsOf = (j) => j.checks.filter((c) => c.status === 'fail').map((c) => c.id);
+  /** 整体缩放 STL 字节（几何 × s；三角数与拓扑不变） */
+  const scaleBuf = (buf, s) => { const out = Buffer.from(buf); const n = out.readUInt32LE(80); for (let i = 0; i < n; i++) for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) { const o = 84 + i * 50 + 12 + v * 12 + c * 4; out.writeFloatLE(out.readFloatLE(o) * s, o); } return out; };
+  check('E11c 外部 STL 容器包（清单带 container 段）：按原文件外形与体积验收（跨度 ≤ 外形 + 2 体素 / 孔隙率分母 = 容器体积 / 追溯字段自洽），退出 0', () => {
+    const p = contPkg();
+    const j = expectZip(save('外部容器包', buildStoredZip(membersOf(p))), 0, [['zip.scope', 'pass', /外部 STL 容器/], ['zip.design_vs_manifest', 'pass', /外部容器不记总宽/], ['zip.container_trace', 'pass', /box2\.stl/],
+      ['stl.size', 'pass'], ['stl.porosity_disclosure', 'pass'], ['stl.porosity_manifest', 'pass'], ['zip.metrics_claim', 'pass']]);
+    assert.equal(j.checks.length, 19, `容器包检查项数：${j.checks.map((c) => c.id).join(',')}`);
+    assert.ok(j.checks.every((c) => c.status === 'pass'), JSON.stringify(j.checks.filter((c) => c.status !== 'pass').map((c) => [c.id, c.status])));
+    assert.match(byId(j)['stl.size'].title, new RegExp(`vs 容器原文件外形 2\\.0000 / 2\\.0000 / 2\\.0000 mm（外凸 ≤ ${(2 * (2 / 0.95) / 48).toFixed(4)} mm（2 体素）`), '尺寸项须按容器外形 + 2 体素命名');
+    assert.match(byId(j)['stl.porosity_disclosure'].source, /分母 容器体积 8\.000/, '孔隙率分母须为容器体积');
+    assert.equal(j.facts.design.sizeMm, null, '外部容器包不按周期推断总宽');
+    assert.equal(j.facts.container.volumeMm3, 8, JSON.stringify(j.facts.container));
+    assert.match(j.facts.porosity.envelope, /^容器体积 8\.000（清单 container\.volumeMm3/, `孔隙率分母须为容器体积：${j.facts.porosity.envelope}`);
+    assert.ok(Math.abs(j.facts.container.domainWidthMm - 2 / 0.95) <= 1e-12 && Math.abs(j.facts.container.mmPerWc - CONT.mmPerWc) <= 1e-12, JSON.stringify(j.facts.container));
+  });
+  check('E11d 容器包尺度错配：几何按周期数 ÷ π 换算（缩到 1/π）→ stl.size fail「不足外形的 80%」；按 π 倍放大 → 「超出外形」；其余几何项仍 pass，退出 3', () => {
+    // 指标与清单孔隙率不在本案核对范围（置空），只看几何
+    const small = contPkg({ stl: scaleBuf(stlOf('base'), 1 / Math.PI), prov: { porosityMesh: undefined }, metrics: null });
+    const js = expectZip(save('容器包 缩小到 π 分之一', buildStoredZip(membersOf(small))), 3, [['zip.container_trace', 'pass'], ['stl.size', 'fail', /不足外形的 80%/], ['stl.topology', 'pass']]);
+    assert.deepEqual(failsOf(js), ['stl.size']);
+    const big = contPkg({ stl: scaleBuf(stlOf('base'), Math.PI), prov: { porosityMesh: undefined }, metrics: null });
+    const jb = expectZip(save('容器包 放大 π 倍', buildStoredZip(membersOf(big))), 3, [['stl.size', 'fail', /超出外形 .*——尺度错配/]]);
+    assert.deepEqual(failsOf(jb), ['stl.size']);
+  });
+  check('E11e 容器包清单字段不实 / 追溯不全：外形与 wc 域全宽矛盾、mm/wc 错、单胞错、指纹格式错、设计文件未声明容器不在包内、清单孔隙率不实 → 对应项 fail，退出 3', () => {
+    // [名称, 包, 期望的失败项（有序）, [[检查 ID, 原因正则], …]]
+    const cases = [
+      ['外形与域宽矛盾', contPkg({ container: { ...CONT, extentsMm: [2, 2, 3] } }), ['zip.container_trace', 'stl.size'], [['zip.container_trace', /最长轴 3\.0+ mm ≠ 0\.95 × wc 域全宽/], ['stl.size', /不足外形的 80%/]]],
+      ['mmPerWc 错', contPkg({ size: { ...CONT_SIZE, mmPerWc: 1 } }), ['zip.container_trace'], [['zip.container_trace', /mmPerWc ≠ wc 域全宽 ÷ 2π/]]],
+      ['单胞与域宽矛盾', contPkg({ size: { ...CONT_SIZE, cellSizeMm: 1 } }), ['zip.container_trace'], [['zip.container_trace', /cellSizeMm ≠ wc 域全宽 ÷ 周期/]]],
+      ['指纹格式错', contPkg({ container: { ...CONT, fingerprint: 'abc' } }), ['zip.container_trace'], [['zip.container_trace', /fingerprint 不是 16 位十六进制/]]],
+      ['设计未声明', contPkg({ designPatch: { notCaptured: [] } }), ['zip.container_trace'], [['zip.container_trace', /design\.json 未声明容器原文件/]]],
+      ['清单孔隙率不实', contPkg({ prov: { porosityMesh: 0.05 } }), ['stl.porosity_manifest'], [['stl.porosity_manifest', /分母口径或几何不一致/]]],
+    ];
+    for (const [name, p, failIds, want] of cases) {
+      const j = expectZip(save(`容器包 ${name}`, buildStoredZip(membersOf(p))), 3, want.map(([id, re]) => [id, 'fail', re]));
+      assert.deepEqual(failsOf(j), failIds, `${name}：失败项应精确为 ${failIds.join(',')}（实得 ${j.checks.filter((c) => c.status === 'fail').map((c) => `${c.id}：${c.reason}`).join(' | ')}）`);
+    }
   });
   check('E12 读取预算：清单声明 5 MiB 非网格成员 / manifest.json 自身超 4 MiB → budget unsupported，退出 4（分配前拒绝，不误判为坏 JSON）', () => {
     const big = Buffer.alloc(5 * 2 ** 20);

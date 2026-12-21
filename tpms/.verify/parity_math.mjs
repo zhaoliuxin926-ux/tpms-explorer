@@ -602,7 +602,12 @@ check('URL: hybridType/hybridBlend 过白名单（防注入）', /VALID\.type\.i
 const snSrc = readFileSync(join(PLATFORM, 'src/geometry/surface-nets.ts'), 'utf-8');
 check('法线: shell 类取负（指离实体，STL 惯例）', /if \(mode !== 'solid_network'\) \{ gx = -gx/.test(snSrc));
 check('main: btn-stl 走 handleExport（两入口一致 + HD 锁）', /btn-stl'\)\?\.addEventListener\('click', \(\) => \{\s*\/\/ 统一走导出中心路径[\s\S]*?handleExport\('stl'\)/.test(mainSrc));
-check('main: 同步 HD 路径更新 metrics 与缓存', /geoCacheSet\(cacheKey\((?:getState\(\)|s),\s*hdR\)/.test(mainSrc));
+// 【2026-12-20 第三轮 T3】同步 HD / 导出路径改经 presentBuilt：presentFrame（读数 + 帧来源登记）+ cacheFrame（缓存键 = 该帧实际
+// 分辨率 + 容器内容指纹）。旧钉的 geoCacheSet(cacheKey(s, hdR) 是内联写缓存时的字面形态；行为不变（同步路径必须同时更新
+// 读数与缓存），缓存键由固定 hdR 变为帧的实际 R（导出升档帧也入缓存）。失败证据：第三轮运行目录 logs/t4f-run-ci-suite.log
+check('main: 同步 HD 路径更新 metrics 与缓存',
+  /d\.presentFrame\(rec, \{ positions: res\.positions![^\n]*\}\);\s*d\.cacheFrame\(rec, \{ positions: res\.positions!/.test(mainSrc)
+  && /geoCacheSet\(cacheKey\(s, rec\.resolution\) \+ meshContTag\(\),/.test(mainSrc));
 check('main: custom 脚本导出走编译校验（阶段 I AST 翻译放行）', /getCompiledCustomFormula\(s\.customFormula\)/.test(mainSrc) && !/自定义公式暂不支持脚本导出/.test(mainSrc));
 
 // ── 5. 物理统计与引用 ────────────────────────────────────────
@@ -797,8 +802,11 @@ const { generateBibTeX } = (await imp(BUNDLE));
   const bboxSrc = readFileSync(join(PLATFORM, 'src/measure/bounding-box-annotation.ts'), 'utf-8');
   const svgSrc = readFileSync(join(PLATFORM, 'src/measure/svg-slice-exporter.ts'), 'utf-8');
   const unitsSrc = readFileSync(join(PLATFORM, 'src/core/units.ts'), 'utf-8');
-  check('caliper: mm = (dist/DISPLAY_SCALE)·wcToMmFactor(cellSize)',
-    /const mm = \(dist \/ DISPLAY_SCALE\) \* wcToMmFactor\(this\.cellSize\)/.test(caliperSrc));
+  // 【2026-12-20 第三轮 T1】卡尺改收生效 wc→mm 因子（构造注入：main.currentMmPerWc → units.resolveMmPerWc 单一入口）；此前恒乘
+  // wcToMmFactor(cellSize)（每周期 1 mm），显式总宽 ≠ 周期数与外部容器下读数都错。自动口径（总宽 = 周期数 mm）下两式等值。
+  check('caliper: mm = (dist/DISPLAY_SCALE)·生效 wc→mm 因子（构造注入 currentMmPerWc）',
+    /const mm = \(dist \/ DISPLAY_SCALE\) \* this\.mmPerWc;/.test(caliperSrc)
+    && /new CaliperTool\(ctx\.renderer, ctx\.camera, ctx\.scene, meshFill, currentMmPerWc\(\)\)/.test(mainSrc));
   check('bbox: 三轴 mm = size/DISPLAY_SCALE · wcToMmFactor',
     /const xmm = \(size\.x \/ DISPLAY_SCALE\) \* f;/.test(bboxSrc)
     && /const ymm = \(size\.y \/ DISPLAY_SCALE\) \* f;/.test(bboxSrc)
@@ -837,10 +845,14 @@ const { generateBibTeX } = (await imp(BUNDLE));
     && /getElementById\('btn-caliper'\)\?\.addEventListener/.test(mainSrc)
     && /getElementById\('btn-slice-svg'\)\?\.addEventListener/.test(mainSrc)
     && /exportSliceSVG\(baseGeo, localPlane/.test(mainSrc));
-  // 批六（2026-10-25）：bbox 标注改收总宽（wcToMmFactorByWidth），caliper 仍用周期数因子
-  check('measure 双源 import units（DISPLAY_SCALE + wcToMmFactor/ByWidth）',
-    /import \{ DISPLAY_SCALE, wcToMmFactor \} from '\.\.\/core\/units'/.test(caliperSrc)
-    && /import \{ DISPLAY_SCALE, wcToMmFactorByWidth \} from '\.\.\/core\/units'/.test(bboxSrc));
+  // 批六（2026-10-25）：bbox 标注改收总宽（wcToMmFactorByWidth）。
+  // 【2026-12-20 第三轮 T1】卡尺不再自行取周期数因子：DISPLAY_SCALE 仍取自 units，因子由 main 注入（currentMmPerWc =
+  // units.resolveMmPerWc 单一入口，外部容器 / 显式总宽 / legacy 三种口径在此分流）；bbox 仍经 wcToMmFactorByWidth(域全宽 mm)。
+  check('measure 双源 import units（DISPLAY_SCALE + 卡尺注入因子 / bbox wcToMmFactorByWidth）',
+    /import \{ DISPLAY_SCALE \} from '\.\.\/core\/units'/.test(caliperSrc)
+    && !/wcToMmFactor\(this\.cellSize\)/.test(caliperSrc)
+    && /import \{ DISPLAY_SCALE, wcToMmFactorByWidth \} from '\.\.\/core\/units'/.test(bboxSrc)
+    && /function currentMmPerWc\([^{\n]*\): number \{\s*return resolveMmPerWc\(s\.cellSize, s\.specimenSizeMm, meshCont\?\.scale\);/.test(mainSrc));
 }
 
 // ── 汇总 ────────────────────────────────────────────────────

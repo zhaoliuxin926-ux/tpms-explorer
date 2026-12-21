@@ -4,8 +4,8 @@
 import { downloadBlob } from './download';
 
 /**
- * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor），
- *              与 STL 同约定（模型总宽 = cellSize mm）。默认 1 保持旧行为。
+ * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor / resolveMmPerWc，单位 mm/wc），与 STL 同约定：
+ *              顶点 mm = wc × scale，wc 域全宽 = 2π·scale mm（自动口径下 = 周期数 mm；显式总宽、外部容器下不同）。默认 1 保持旧行为。
  * @param normals 可选顶点法线：提供时按法线翻转三角形缠绕序（与 stl-exporter 同一约定），
  *                保证 ParaView 中面片定向一致。
  */
@@ -20,7 +20,8 @@ export function buildVTK(
 
   const parts: string[] = [
     '# vtk DataFile Version 3.0\n',
-    'TPMS Structure; units=mm; uniform scale (cellSize or normalized domain mm)\n',
+    // 【第三轮补做 2026-12-21】头注写明实际换算因子与域宽；旧文案「cellSize or normalized domain mm」在显式总宽 / 外部容器下不成立
+    `TPMS Structure; units=mm; uniform scale (mm per wc=${scale.toFixed(6)}; wc domain width=${(2 * Math.PI * scale).toFixed(4)} mm)\n`,
     'ASCII\n',
     'DATASET POLYDATA\n',
     `POINTS ${vertCount} float\n`,
@@ -74,7 +75,7 @@ export function exportVTK(
  * 导出 VTI (VTK ImageData) — 体素场格式，含隐函数标量场
  * @param meta 元数据：写入 FieldData 供第三方 re-contour 对齐平台孔隙率——
  *             solid_network 等值面取 iso（二分结果），shell 类取 0（场已变换为 (v-b)²-(t/2)²）。
- *             Origin/Spacing 按 mm（uniform scale (cellSize or normalized domain mm)，模型总宽 = cellSize mm）。
+ *             Origin/Spacing 按 meta.cellSizeMm（单胞 mm；自动口径下 1 周期 = 1 mm，显式总宽下 = 总宽 ÷ 周期）。
  */
 export function buildVTI(
   field: Float32Array,

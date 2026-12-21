@@ -507,6 +507,18 @@ function cmdSolve(a, json) {
   console.log(`  STL 已写入   ${outFile}（${(stl.byteLength / 1024).toFixed(1)} KB）`);
 }
 
+// 【2026-12-21 补做批】外部容器产物（slice 层切 / mesh --cfd-polyMesh）的物理尺度口径：显式开关。
+// 默认 periods = 既有约定「voxel 域全宽 = periods mm」，既有求解输入不变；container = 容器原文件毫米尺度
+//（wc 域全宽 2d，与同命令 STL 及平台层切预览同口径）。不传与显式 periods 等价；没有 --container-mesh 时拒绝。
+function parsePhysicalScale(a, hasContainer, usage) {
+  const raw = a['physical-scale'];
+  if (raw === undefined) return 'periods';
+  const v = String(raw);
+  if (!['periods', 'container'].includes(v)) die('--physical-scale 须为 periods|container', usage);
+  if (!hasContainer) die('--physical-scale 仅与 --container-mesh 组合使用（内建容器的 mm 口径 = 周期数 / --specimen-size）', usage);
+  return v;
+}
+
 function cmdMesh(a, json) {
   const usage = '用法: node tpms.mjs mesh --type <曲面> --porosity <0~1|百分数> [--periods 6] [--resolution 64] [--container cube|cylinder] [--mode solid_network|shell|gradient_shell] [--porosity-solver exact|legacy] [--specimen-size <总宽mm，默认=periods>] [--out 文件.stl] [--json]（注: 官方容差矩阵标定域 k≤5；k=6 非标定域，薄壁族建议 --periods ≤5；径向双族分区: --region-inner <族> [--region-r 0.55] [--region-blend 0.15]）';
   if (a._.length) die(`多余的位置参数 "${a._.join(' ')}"`, usage);
@@ -608,6 +620,7 @@ function cmdMesh(a, json) {
     meshDomain = mr.domain;
     params.containerMeshSdf = mr.sdf;
     params.containerVolumePhys = mr.volumePhys; // 孔隙率分母唯一定义源（容器口径专项）
+    params.containerMmPerPhys = mr.domain.scale; // 容器原始尺度 mm/phys：面积/包络/固相体积按 d/π 换算（第三轮，缺失即 fail-closed）
     params.containerBlend = a['container-blend'] !== undefined ? Number(a['container-blend']) : 0;
     if (!Number.isFinite(params.containerBlend) || params.containerBlend < 0 || params.containerBlend > 1) {
       die('--container-blend 须 0 ≤ h ≤ 1（>1 会全域实体化，红队 A MINOR-3 域校验）', usage);
@@ -625,6 +638,7 @@ function cmdMesh(a, json) {
     die('--flow-axis 仅与 --cfd-polyMesh 组合使用', usage);
   if (flowAxisS !== undefined && !['x', 'y', 'z'].includes(flowAxisS))
     die(`--flow-axis 须 x|y|z（收到 "${flowAxisS}"）`, usage);
+  const psMode = parsePhysicalScale(a, !!meshDomain, usage);
   // 尺寸契约定界（2026-10-24 审查 #1）：显式总宽仅支持标准 wc 域路径；radial-grad/region
   // （归一域 MT 管线）与 container-mesh/cfd（容器固有毫米尺度）的尺度统一未完成——
   // 显式给出即拒绝，不传保持旧行为（绝不静默忽略或错缩放）
@@ -735,7 +749,9 @@ function cmdMesh(a, json) {
   if (Math.abs(porEst - pf) > 0.02) {
     warnings.push(`实测孔隙率 ${(porEst * 100).toFixed(1)}% 偏离目标 ${(pf * 100).toFixed(0)}% 达 ${(Math.abs(porEst - pf) * 100).toFixed(1)}pp（该参数组合物理/分辨率受限，交付物如实反映实测值）`);
   }
-  const scale = regionM ? res.regionScaleMm : radialM ? periods / 2 : (meshDomain ? meshDomain.scale : core.wcToMmFactorByWidth(specimenSizeMm));
+  // STL 顶点换算因子（wc → mm）：外部容器 = domain.scale/π（wc = phys × π）。【2026-12-20 第三轮】此前直接乘
+  // domain.scale（= d），20 mm 立方壳导出成约 63 mm；JSON 的 scaleMmPerWc 也误报成 periods/(2π)。
+  const scale = regionM ? res.regionScaleMm : radialM ? periods / 2 : (meshDomain ? core.containerMmPerWc(meshDomain.scale) : core.wcToMmFactorByWidth(specimenSizeMm));
   const out = {
     command: 'mesh', type, porosity: pf, periods, resolution, container, mode,
     warnings,
@@ -743,12 +759,25 @@ function cmdMesh(a, json) {
     isoUsed: res.isoUsed,
     porosityEstimate: porEst,
     porosityDeviation: Math.abs(porEst - pf),
-    envelopeVolume: res.envelopeVolume, // 表观体积（cube/cylinder 解析包络；C5=容器散度体积——口径专项
+    envelopeVolume: res.envelopeVolume, // 表观体积（cube/cylinder 解析包络；外部容器 = volumePhys × domain.scale³）
+    surfaceAreaMm2: res.surfaceArea, // 【2026-12-20 第三轮】网格表面积 mm²（wc² × 因子²；外部容器因子 = domain.scale/π）
+    svRatioPerMm: res.svRatio,       // 比表面积 A / V包络（mm⁻¹）
     audit, watertight,
     lastAuditCounts: audit,
     solver, porosityTrace: porTrace,
-    scaleMmPerWc: radialM || regionM || meshDomain ? core.wcToMmFactor(periods) : scale,
+    scaleMmPerWc: (radialM || regionM) ? core.wcToMmFactor(periods) : scale,
     ...(regionM ? { scaleMmPerNormalizedUnit: res.regionScaleMm } : {}),
+    // 【2026-12-20 第三轮】外部容器追溯：原文件毫米尺度、外形、中心、体积与指纹（容器有固有尺度，不套周期数口径）
+    ...(meshDomain ? {
+      container: {
+        source: 'external-stl', file: String(a['container-mesh']),
+        mmPerPhys: meshDomain.scale, mmPerWc: scale,
+        domainWidthMm: 2 * Math.PI * scale, cellSizeMm: 2 * Math.PI * scale / periods,
+        extentsMm: meshDomain.extentsMm, centerMm: [meshDomain.cx, meshDomain.cy, meshDomain.cz],
+        volumePhys: mr.volumePhys, volumeMm3: res.envelopeVolume, fingerprint: mr.hash,
+        note: '几何按容器原文件毫米尺度导出（mm/wc = domain.scale/π）；容器中心偏移不参与归一化几何；包络体积 = 容器封闭体积',
+      },
+    } : {}),
     // 尺寸契约披露（2026-10-24 审查 #1）：总宽真源+派生单胞（radial/容器路径的 STL 尺度
     // 走各自固有口径，不套用本组字段——显式 --specimen-size 已在参数层与其互斥）
     ...(!radialM && !meshDomain ? { specimenSizeMm, cellSizeMm: +(specimenSizeMm / periods).toFixed(6) } : {}),
@@ -776,7 +805,9 @@ function cmdMesh(a, json) {
       thickness: 1.0, targetPorosity: pf, iso: 0, customFormula: '',
       containerSdf: mr.sdf,
     }, resolution);
-    const pm = core.buildOpenfoamPolyMesh(vox, periods, {
+    // 【2026-12-21 补做批】--physical-scale container 时域全宽 = 2d（容器原文件毫米尺度），否则 periods mm（既有约定）
+    const polyWidthMm = psMode === 'container' ? 2 * meshDomain.scale : periods;
+    const pm = core.buildOpenfoamPolyMesh(vox, polyWidthMm, {
       fourPatch: true,
       flowAxis: { x: 0, y: 1, z: 2 }[flowAxisS],
     });
@@ -804,7 +835,20 @@ function cmdMesh(a, json) {
       fluidCells: pm.stats.cells, internalFaces: pm.stats.internalFaces,
       boundaryFaces: pm.stats.boundaryFaces, patches: pm.stats.patches,
       flowAxis: flowAxisS, flowRateM3s: flowRate, nu: nuM,
-      note: '流体域=容器内∩非固相（体素口径）；物理尺度 = voxel 域全宽 periods mm（容器最长轴 0.95×periods）；'
+      // 【2026-12-20 第三轮】尺度来源披露：polyMesh 默认保持既有约定「voxel 域全宽 = periods mm」（兼容路径，默认
+      // 物理域未改）；而同命令的 STL 已按容器原文件毫米尺度导出——两者物理尺度可能不同，显式列出。
+      // 【2026-12-21 补做批】--physical-scale container 切到容器原文件尺度（与同命令 STL 相同）
+      physicalScale: {
+        source: psMode === 'container' ? 'external-stl-container' : 'periods-convention', unit: 'mm', domainWidthMm: polyWidthMm, voxelSizeMm: polyWidthMm / resolution,
+        containerLongestAxisMm: 0.95 * polyWidthMm,
+        containerOriginal: { extentsMm: meshDomain.extentsMm, domainWidthMm: 2 * meshDomain.scale, stlMmPerWc: scale },
+        note: psMode === 'container'
+          ? 'polyMesh 点坐标单位为 mm（与 case 模板的 mm 单位制自洽，非 m）；本尺度 = 容器原文件毫米尺度（--physical-scale container），与同命令 STL 相同'
+          : 'polyMesh 点坐标单位为 mm（与 case 模板的 mm 单位制自洽，非 m）；本尺度与同命令 STL（容器原文件毫米）不同属已知差异——需要一致时加 --physical-scale container',
+      },
+      note: '流体域=容器内∩非固相（体素口径）；物理尺度 = ' + (psMode === 'container'
+        ? '容器原文件毫米尺度（wc 域全宽 2d mm；容器最长轴 0.95×2d = 原文件最长轴）'
+        : 'voxel 域全宽 periods mm（容器最长轴 0.95×periods）')
         + 'zip 含可运行 case 模板（0/{U,p,C}+system+README——SIMPLE 稳态/WSS 预埋/两流量点渗透率见 README）',
     };
   }
@@ -838,6 +882,10 @@ function cmdMesh(a, json) {
   if (Math.abs(porEst - pf) > 0.02) console.log(`  ⚠ 偏差 >2pp：该参数组合物理/分辨率受限（JSON warnings 字段同源披露）；可尝试 --porosity-solver legacy（不同工况互有胜负）或提高 --resolution（上限 128）`);
   console.log(`  水密自检     开放边=${audit.openEdges} 非流形=${audit.nonManifoldEdges} 退化面=${audit.degenTris} → 通过（索引空间定向观测 misoriented=${audit.misorientedEdges}）`);
   console.log(`  STL 已写入   ${outFile}（${(stl.byteLength / 1024).toFixed(1)} KB，单位 mm，${scale.toFixed(4)} mm/wc）`);
+  if (meshDomain) {
+    const c = out.container;
+    console.log(`  外部容器     ${c.file}：外形 ${c.extentsMm.map((v) => v.toFixed(3)).join(' × ')} mm，容器体积 ${c.volumeMm3.toFixed(3)} mm³（原文件毫米尺度；wc 域全宽 ${c.domainWidthMm.toFixed(4)} mm，单胞 ${c.cellSizeMm.toFixed(4)} mm）`);
+  }
 }
 
 
@@ -1222,6 +1270,10 @@ function cmdSlice(a, json) {
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     try { mrSlice = core.computeMeshSDF(ab, resolution + 1); } catch (e) { die(`容器 STL 不合格: ${e?.message ?? e}`, usage); }
   }
+  // 【2026-12-21 补做批】层切 mm 口径：默认 periods（既有约定：voxel 域全宽 periods mm）；--physical-scale container
+  // = 容器原文件毫米尺度（wc 域全宽 2d，与 mesh --container-mesh 的 STL 及平台层切预览同口径）
+  const psMode = parsePhysicalScale(a, !!mrSlice, usage);
+  const domainWidthMm = mrSlice && psMode === 'container' ? 2 * mrSlice.domain.scale : periods;
 
   core.globalBufferPool.reset();
   let vox;
@@ -1236,7 +1288,7 @@ function cmdSlice(a, json) {
     console.error('✗ 体素模型构建失败: ' + (e?.message ?? String(e)));
     process.exit(3);
   }
-  const res = core.directSlice(vox, layers, periods, {
+  const res = core.directSlice(vox, layers, domainWidthMm, {
     containerShape: mrSlice ? 'mesh' : container,
     containerSdf: mrSlice ? mrSlice.sdf : undefined,
   });
@@ -1249,21 +1301,31 @@ function cmdSlice(a, json) {
   const cliFile = baseName + '.cli';
   const outFiles = [];
   if (fmt === 'svg' || fmt === 'both') {
-    writeFileSync(svgFile, core.buildSliceSvg(res, periods), 'utf8');
+    writeFileSync(svgFile, core.buildSliceSvg(res, domainWidthMm), 'utf8');
     outFiles.push(svgFile);
   }
   if (fmt === 'cli' || fmt === 'both') {
-    writeFileSync(cliFile, core.buildCliFormat(res, periods), 'utf8');
+    writeFileSync(cliFile, core.buildCliFormat(res, domainWidthMm), 'utf8');
     outFiles.push(cliFile);
   }
 
   // 双口径对拍：同模型体素体积（solidCount×h³，独立积分口径）
   const hWc = 2 * Math.PI / resolution;
-  const scale = periods / (2 * Math.PI);
+  const scale = domainWidthMm / (2 * Math.PI);
   const voxelVol = vox.solidCount * Math.pow(hWc * scale, 3);
   const out = {
     command: 'slice', type, porosity: pf, periods, resolution, layers,
     container: mrSlice ? 'mesh' : container, mode,
+    // 【2026-12-20 第三轮】尺度来源披露：外部容器层切默认保持既有约定「mm 口径 = voxel 域全宽 periods mm」（兼容路径）；
+    // 容器原文件的毫米尺度另列。【2026-12-21 补做批】--physical-scale container 切到容器原文件尺度（与 STL / 平台层切预览相同）
+    physicalScale: mrSlice ? {
+      source: psMode === 'container' ? 'external-stl-container' : 'periods-convention', unit: 'mm', domainWidthMm, layerHeightMm: res.layerHeightMm,
+      containerLongestAxisMm: 0.95 * domainWidthMm,
+      containerOriginal: { extentsMm: mrSlice.domain.extentsMm, domainWidthMm: 2 * mrSlice.domain.scale },
+      note: psMode === 'container'
+        ? '层切 mm 口径 = 容器原文件毫米尺度（--physical-scale container：wc 域全宽 2d mm，与 mesh --container-mesh 的 STL 相同）'
+        : '层切 mm 口径 = voxel 域全宽 periods mm（既有约定）；容器原文件毫米尺度见 containerOriginal——需要一致时加 --physical-scale container',
+    } : undefined,
     files: outFiles.map((p) => ({ file: p, bytes: statSync(p).size })),
     layerHeightMm: res.layerHeightMm,
     slicedVolumeMm3: res.volumeMm3,
@@ -1278,7 +1340,7 @@ function cmdSlice(a, json) {
   if (json) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('TPMS 直接隐式层切（Marching Squares，无三角网格中转）');
   console.log(`  曲面/孔隙率  ${type} @ ${(pf * 100).toFixed(1)}%（iso=${vox.isoUsed.toFixed(4)}）`);
-  console.log(`  层切         ${layers} 层 × 层高 ${res.layerHeightMm.toFixed(4)} mm（试样全宽 ${periods} mm）`);
+  console.log(`  层切         ${layers} 层 × 层高 ${res.layerHeightMm.toFixed(4)} mm（域全宽 ${domainWidthMm.toFixed(4)} mm${mrSlice ? `，${psMode === 'container' ? '容器原文件尺度' : '周期数口径'}；容器最长轴 ${(0.95 * domainWidthMm).toFixed(4)} mm` : ''}）`);
   console.log(`  层切体积     ${res.volumeMm3.toFixed(2)} mm³（体素口径对照 ${voxelVol.toFixed(2)} mm³，偏差 ${out.crossCaliberDeviationPct.toFixed(2)}%）`);
   console.log(`  轮廓环       ${res.totalRings} 个（嵌套定向：外环+ / 内孔−）`);
   for (const p of outFiles) console.log(`  已写入       ${p}（${(statSync(p).size / 1024).toFixed(1)} KB）`);
@@ -1753,11 +1815,11 @@ function cmdScenario(a, json) {
 const KNOWN_FLAGS = {
   list: ['json', 'help'],
   estimate: ['type', 'porosity', 'material', 'json', 'help'],
-  mesh: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'porosity-solver', 'iso-grad', 'hybrid', 'container-mesh', 'container-blend', 'cfd-polyMesh', 'flow-axis', 'flow-rate', 'nu', 'radial-grad', 'ta', 'tb', 'region-inner', 'region-r', 'region-blend', 'specimen-size', 'out', 'json', 'help'],
+  mesh: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'porosity-solver', 'iso-grad', 'hybrid', 'container-mesh', 'container-blend', 'cfd-polyMesh', 'flow-axis', 'flow-rate', 'nu', 'physical-scale', 'radial-grad', 'ta', 'tb', 'region-inner', 'region-r', 'region-blend', 'specimen-size', 'out', 'json', 'help'],
   solve: ['type', 'porosity', 'periods', 'resolution', 'container', 'mode', 'tolerance', 'max-rounds', 'iso-grad', 'hybrid', 'out', 'json', 'help'],
   verify: ['design', 'max-rounds', 'json', 'help'],
   scenario: ['design', 'json', 'help'],
-  slice: ['type', 'porosity', 'periods', 'resolution', 'layers', 'container', 'container-mesh', 'mode', 'format', 'out', 'json', 'help'],
+  slice: ['type', 'porosity', 'periods', 'resolution', 'layers', 'container', 'container-mesh', 'physical-scale', 'mode', 'format', 'out', 'json', 'help'],
   overhang: ['input', 'critical', 'search', 'json', 'help'],
   'cfd-post': ['q1', 'dp1', 'q2', 'dp2', 'mu', 'rho', 'kinematic', 'box-mm', 'length-mm', 'wss', 'json', 'help'],
   pareto: ['target-e', 'target-k', 'top', 'json', 'help'],

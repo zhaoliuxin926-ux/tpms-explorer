@@ -2,12 +2,13 @@
 // 显式总宽的界面链路回归（2026-12-20 显式尺寸与交付指标一致性修复任务书 S2）。
 // 真实浏览器操作（Playwright + 本机 Chrome），在页面内包一层 Worker 记录每次 build 请求与结果：
 //   U1 k=4 连续切换 自动 → 10 mm → 2 mm：孔隙率不变；Sv ∝ 1/s、κ ∝ s²（s = 单胞 mm，自动模式 s=1）
-//   U2 2 mm → 10 mm → 自动：几何缓存命中——读数恢复的那一刻没有任何新的 Worker 结果；其后只有高清升档请求
+//   U2 2 mm → 10 mm → 自动：几何缓存命中——读数恢复的那一刻没有任何新的 Worker 结果；回访全程零 Worker 请求（高清缓存复用），终态与冷路径相同
 //   U3 导出交付包：导出级重建在主线程同步完成（零 Worker 请求）；清单指标可由同分辨率/iso 的独立重建复算
 //   U4 快速连续改总宽后静默：读数等于稳态读数（无过期异步结果覆盖）
 //   U5 下载期间只改总宽 ⇒ 取消下载（提示重新导出），不产出混合包
-// 既有行为（本测试如实钉住，非本轮修改）：高清升档路径不查缓存；结果处理器的一次性割线校正在高清结果到达时
-// 调度的是 L2 重建（键不匹配 ⇒ 校正 iso 被丢弃），界面最终停留在 L2 帧——见交工单“遗留问题”。
+// 2026-12-20 第三轮 T2 起：割线校正回原设计原 R，同设计的 L2 / 预览结果不覆盖已生效高清帧，回访优先复用高清缓存
+// （第三轮之前：校正 iso 被丢弃，冷路径终态停在未校正 L2 帧、回访终态是高清帧——见第三轮交工单）。
+// 终态判定读状态区 data-build-state / data-frame-*（机器可读的调度终态与帧来源）。
 // 依赖：部署物（默认 docs/platform；TPMS_E2E_DEPLOY=<目录> 指定隔离构建）+ tpms/.verify/node_modules/playwright + Chrome。
 // 缺浏览器或 Playwright → 退出 2（阻塞，不得记为通过）。留证：TPMS_UI_E2E_KEEP=<目录>。
 import assert from 'node:assert/strict';
@@ -96,6 +97,7 @@ try {
   await page.waitForFunction(() => Number((document.querySelector('#stat-tris')?.textContent || '').replace(/[^\d.]/g, '')) > 0, undefined, { timeout: 90_000 });
 
   const stats = () => page.evaluate(() => ({ porosity: document.getElementById('stat-porosity')?.textContent ?? '', young: document.getElementById('stat-young')?.textContent ?? '', sv: document.getElementById('stat-sv')?.textContent ?? '', perm: document.getElementById('stat-perm')?.textContent ?? '', tris: document.getElementById('stat-tris')?.textContent ?? '', width: document.getElementById('sw-value')?.textContent ?? '' }));
+  const frameStatus = () => page.evaluate(() => { const ds = document.getElementById('stat-toggle')?.dataset ?? {}; return { build: ds.buildState ?? '', tier: ds.frameTier ?? '', R: ds.frameResolution ?? '', iso: ds.frameIso ?? '', src: ds.frameIsoSource ?? '', corr: ds.frameCorrection ?? '', closed: ds.frameClosed ?? '' }; });
   const builds = () => page.evaluate(() => window.__tpBuilds);
   const snapshot = async () => JSON.stringify([(await builds()).length, await stats()]);
   const setVal = (id, value) => page.evaluate(([id, value]) => {
@@ -167,7 +169,13 @@ try {
     assert.ok(rel(num(S.sv), num(S0.sv) * 2) <= 0.01 && rel(num(S.perm), num(S0.perm) / 4) <= 0.03, `界面 Sv/κ ${S.sv} / ${S.perm} vs ${S0.sv}×2 / ${S0.perm}÷4`);
     return `孔隙率 ${S.porosity}，E* ${S.young}，Sv ${S.sv}，κ ${S.perm}`;
   });
-  /** 缓存命中证明：读数恢复到 target 的那一刻，自 n0 起没有任何新的 Worker 结果（恢复来自缓存） */
+  /**
+   * 缓存命中证明（2026-12-20 第三轮 T2 更新断言）：读数恢复到 target 的那一刻，自 n0 起没有任何新的 Worker 结果
+   * （恢复来自缓存）；此后也不再派发任何 Worker 请求——高清定案帧已在缓存，升档路径直接复用（缓存条目带
+   * 实际 R / iso / 校正状态 / 闭合性 / 尺度，命中时逐项核对），回访终态与冷路径终态逐字段相同。
+   * 修复前：读数恢复后仍有 1 次高清升档重算（升档路径不查缓存），且冷路径终态是未校正 L2 帧、回访终态是高清帧。
+   * 修复前失败证据：第三轮运行目录 logs/t2-scale-ui-before.log（U2a / U2b「回访后 0 次 Worker 请求」失败）。
+   */
   async function proveCacheHit(action, target, label) {
     const n0 = (await builds()).length;
     const t0 = Date.now();
@@ -185,14 +193,16 @@ try {
     assert.ok(restoredAt >= 0, `${label}：4 s 内读数未恢复到目标（${JSON.stringify(await stats())}）`);
     await settle();
     const reqs = await since(n0, 'build');
-    assert.equal(reqs.filter((r) => r.R === L2).length, 0, `${label}：不应有 L2（R=${L2}）重建请求`);
-    assert.equal(reqs.length, 1, `${label}：应只有 1 次高清升档请求，实际 ${JSON.stringify(reqs)}`);
-    assert.equal(reqs[0].R, HD, `高清请求分辨率 ${reqs[0].R} ≠ ${HD}`);
-    const hd = withS((await since(n0, 'result')).at(-1)); const S = await stats();
-    checkScale(hd, label);
-    assert.equal(S.width, target.width);
-    assert.ok(Math.abs(num(S.porosity) / 100 - hd.porosity) <= 6e-4 && Math.abs(num(S.sv) - hd.sv) <= 6e-4, `${label}：界面读数 ${S.porosity} / ${S.sv} 与高清结果 ${hd.porosity} / ${hd.sv} 不符`);
-    return `${restoredAt} ms 内恢复缓存帧（此前零 Worker 结果）；其后仅 1 次高清升档请求 R=${HD}（升档路径不查缓存，既有行为）；终态高清帧 ${S.porosity} / ${S.sv}`;
+    assert.equal(reqs.length, 0, `${label}：回访命中完整有效的高清缓存后不应再有 Worker 请求，实际 ${JSON.stringify(reqs)}`);
+    const res = await since(n0, 'result');
+    assert.equal(res.length, 0, `${label}：回访后不应有新的 Worker 结果，实际 ${res.length}`);
+    const S = await stats();
+    // 回访终态 = 冷路径终态（同一缓存定案帧）：六项读数逐字符相同
+    sameReadings(S, target);
+    const fr = await frameStatus();
+    assert.ok(fr.tier === 'hd' && fr.R === String(HD), `${label}：终态帧来源 ${fr.tier} R${fr.R}（应高清 R${HD}）`);
+    assert.equal(fr.build, 'settled', `${label}：调度未到终态（data-build-state=${fr.build}）`);
+    return `${restoredAt} ms 内恢复缓存帧；回访全程 0 次 Worker 请求 / 0 条结果；终态 = 冷路径同一高清帧 ${S.porosity} / ${S.young} / ${S.sv}`;
   }
   await run('U2a 2 mm → 10 mm：几何缓存命中，读数恢复此前 10 mm 帧；终态为高清帧', () => proveCacheHit(() => setVal('sw-mm', '10'), S10, '回 10 mm'));
   const S10hd = await stats(); // 10 mm 高清终态读数
@@ -404,16 +414,26 @@ try {
     const { brief, t, m: manifest } = await verifyAdopted(`向导候选 ${m[1]} p=${m[2]}% 单胞 ${m[3]} mm`, Number(m[2]), 'wizard');
     // 既有问题（2026-12-20 登记于交工单，未修复，与本轮尺度/定向改动无关——旧部署构建同样复现）：
     //   桁架族（strutoctet 等）内存网格含位置重合顶点，STL 写出按 1e-5 mm 量化合并 ⇒ 清单 meshHash 顶点段 ≠ STL 重建顶点数
-    //   （stl.mesh_hash 判 fail）；桁架族网格实测孔隙率比设计目标高约 2pp（stl.porosity_disclosure 提示）。
-    // 这里把非通过集合钉死为这两项且形态一致：多一项、少一项、形态不同都算失败；问题消失时提示清理本已知项。
+    //   （stl.mesh_hash 判 fail）。第三轮之前另有「桁架族交付帧孔隙率比设计目标高约 2pp」（stl.porosity_disclosure 提示）：
+    //   2026-12-20 第三轮 T2/T3 让割线校正按档位实际 R 生效后该项消失（修复前失败证据见第三轮交工单），
+    //   已知集合据此收窄为仅 stl.mesh_hash——U8 仍是已知未决项，不删除、不并入通过数。
+    // 非通过集合钉死为这两种形态之一：多一项、少一项、形态不同都算失败；问题全部消失时提示清理本已知项。
+    const nonPassSet = nonPass(t).join(',');
     const meshHashCheck = byId(t.json)['stl.mesh_hash'];
     const stlVerts = Number(/STL 重建顶点 (\d+)/.exec(meshHashCheck?.measured ?? '')?.[1]);
     const manifestVerts = Number(/顶点段 (\d+)/.exec(meshHashCheck?.expected ?? '')?.[1]);
-    const knownShape = nonPass(t).join(',') === 'stl.mesh_hash:fail,stl.porosity_disclosure:warn'
+    const knownShape = (nonPassSet === 'stl.mesh_hash:fail,stl.porosity_disclosure:warn' || nonPassSet === 'stl.mesh_hash:fail')
       && Number.isFinite(stlVerts) && Number.isFinite(manifestVerts) && stlVerts < manifestVerts;
-    if (t.status === 0 && nonPass(t).length === 0) return `${brief}，工具退出 0（既有 stl.mesh_hash / 桁架族孔隙率偏差问题已消失：请删除本用例的已知项分支）`;
-    if (knownShape) throw { known: true, detail: `${brief}；工具退出 ${t.status}：stl.mesh_hash fail（清单顶点 ${manifestVerts} vs STL 重建 ${stlVerts}，量化合并重合顶点）+ stl.porosity_disclosure warn——既有问题，待拍板` };
-    assert.equal(t.status, 0, `工具非通过项超出已知集合：${nonPass(t).join('，')}`);
+    if (t.status === 0 && nonPass(t).length === 0) return `${brief}，工具退出 0（既有 stl.mesh_hash 问题已消失：请删除本用例的已知项分支）`;
+    if (knownShape) {
+      throw {
+        known: true,
+        detail: `${brief}；工具退出 ${t.status}：stl.mesh_hash fail（清单顶点 ${manifestVerts} vs STL 重建 ${stlVerts}，量化合并重合顶点）`
+          + (nonPassSet.includes('porosity_disclosure') ? ' + stl.porosity_disclosure warn' : '；stl.porosity_disclosure 提示已随第三轮校正生效消失')
+          + '——既有问题，待拍板',
+      };
+    }
+    assert.equal(t.status, 0, `工具非通过项超出已知集合：${nonPassSet}`);
     return brief;
   });
 } catch (e) {

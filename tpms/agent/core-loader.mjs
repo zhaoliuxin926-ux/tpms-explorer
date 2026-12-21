@@ -34,9 +34,9 @@ export function buildCoreEntryCode(platformRoot = PLATFORM) {
     `export { computePhysicsMetrics } from ${JSON.stringify(join(p, 'src/physics/gibson-ashby.ts'))};`,
     `export { buildPeriodicSurface } from ${JSON.stringify(join(p, 'src/geometry/periodic-surface.ts'))};`,
     `export { globalBufferPool } from ${JSON.stringify(join(p, 'src/geometry/buffer-pool.ts'))};`,
-    `export { wcToMmFactor, wcToMmFactorByWidth, effectiveMmFactor } from ${JSON.stringify(join(p, 'src/core/units.ts'))};`,
+    `export { wcToMmFactor, wcToMmFactorByWidth, effectiveMmFactor, containerMmPerWc, containerVolumeMm3, resolveMmPerWc } from ${JSON.stringify(join(p, 'src/core/units.ts'))};`,
     `export { auditMeshIndices } from ${JSON.stringify(join(p, 'src/core/mesh-audit.ts'))};`,
-    `export { computeMeshSDF, checkMesh, parseSTL, closestPtTriangle } from ` + JSON.stringify(join(p, 'src/geometry/mesh-container.ts')) + `;
+    `export { computeMeshSDF, checkMesh, parseSTL, closestPtTriangle, fingerprintBytes } from ` + JSON.stringify(join(p, 'src/geometry/mesh-container.ts')) + `;
   export { buildBinarySTL } from ${JSON.stringify(join(p, 'src/export/stl-exporter.ts'))};`,
     `export { buildVoxelModel } from ${JSON.stringify(join(p, 'src/export/voxel-model.ts'))};`,
     `export { buildOpenfoamPolyMesh, buildStoredZip } from ${JSON.stringify(join(p, 'src/export/openfoam-polymesh-exporter.ts'))};`,

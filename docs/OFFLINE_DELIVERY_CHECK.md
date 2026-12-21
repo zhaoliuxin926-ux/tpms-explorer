@@ -24,7 +24,7 @@ node <仓库路径>/tpms/agent/check-delivery.mjs --report "<目录>/<前缀>.re
 node <仓库路径>/tpms/agent/check-delivery.mjs --zip "<目录>/tpms-pkg-gyroid-p75-202612191727.zip"
 ```
 
-工具核对 ZIP 结构与 CRC32、清单摘要、清单与设计字段是否同一版，再对包内 STL 做与第 1 节相同的读回。Web 包没有显式孔隙率容差，孔隙率只披露、不设硬门；Web 包本来不含 INP。只有立方体容器的标准曲面设计在支持范围内。
+工具核对 ZIP 结构与 CRC32、清单摘要、清单与设计字段是否同一版，再对包内 STL 做与第 1 节相同的读回。Web 包没有显式孔隙率容差，孔隙率只披露、不设硬门；Web 包本来不含 INP。立方体、圆柱与外部 STL 容器的标准曲面设计都在支持范围内（工具 1.1.0 起；此前的 1.0.x 对后两类给退出码 4）。
 
 ## 3. 完整例子：生成 → 复核 → 故意损坏 → 重新导出
 
@@ -158,13 +158,69 @@ node <仓库路径>/tpms/agent/check-delivery.mjs --report gyroid-g60-reference.
 - 旧包的 `sizeContract.convention` 不记录总宽是手填还是推荐链写入，还原不了当时的操作路径。
 - 本节只针对 Web 交付包。CLI `scenario` 交付件不经过这条界面构建路径，本轮回归没有发现同类问题；历史仿真数据与论文数值不在本轮实证范围内，不作推断。
 
-## 7. 支持范围
+## 7. 外部容器文件的历史自查
+
+2026-12-20 之前，上传外部 STL 容器后导出的几何，毫米与内部坐标之间的换算因子少除了一个 π：导出的坐标是修复后的 π 倍（约 3.14 倍），水密检查照样通过。20 mm 立方壳的三次 CLI 导出读回 63.484 / 64.182 / 63.454 mm，Web 交付包读回 63.1095 mm；修复后同一容器读回 20.208 / 20.430 / 20.198 mm（CLI）与 20.0884 mm（Web）。
+
+**哪些文件受影响**
+
+| 文件 | 是否受影响 | 说明 |
+|---|---|---|
+| 没有上传外部 STL 容器（内建容器）的任何导出 | 不受影响 | 内建容器的换算规则本轮未改动 |
+| 上传外部 STL 容器后导出的 STL、CFD-STL、VTK、GLB、3MF、G-code、交付包 ZIP | 2026-12-20 之前导出的受影响 | 坐标是修复后的 π 倍 |
+| 修复前导出、之后已在切片器或 CAD 里按 1/π 缩小过的文件 | 几何已经纠正 | 不要再缩一次；随包的读数仍然是错的 |
+| 切片预览（slice）与 CFD polyMesh | 不受影响 | 一直按“周期数 mm”口径导出，不随容器原文件尺寸变化；2026-12-21 起可加 `--physical-scale container` 切到容器原文件尺度，默认不变 |
+| 上传外部 STL 容器后导出的周期 RVE STL（`-pbc-rve.stl`） | 不受 π 问题影响，但尺度口径已变 | 2026-12-21 之前按“显式总宽 ÷ 周期数”（自动时 1 mm）导出，不含容器尺度，与同屏几何的单胞不一致；之后随容器原文件尺度（盒 = wc 域全宽），侧车 `params.scaleSource` 为 `external-stl-container` |
+| CLI `scenario` 四件套、INP / VTI / CAE 套件、Python / MATLAB 脚本 | 不受影响 | 不经过外部容器路径；体素类在外部容器下一直拒绝导出，脚本重建的是未裁剪的立方 / 圆柱域场，2026-12-21 起同样拒绝 |
+
+**怎么判断**
+
+- 交付包 ZIP：看 `manifest.json` 的 `sizeContract`。`totalWidthMm` 为 `null` 说明用了外部容器。修复前导出的包没有 `container` 段，也没有 `domainWidthMm` 与 `mmPerWc`；修复后导出的包两者都有，`container.extentsMm` 是容器原文件的外形。`design.json` 里的 `state.containerShape` 不随外部容器改变，不能用它判断。修复前导出的包没有 `container` 段，离线验收工具给退出码 4（`zip.scope` 超出支持范围），不下合格结论；修复后导出的包带 `container` 段，工具 1.1.0 起按容器原文件的外形与体积验收（`zip.container_trace`、`stl.size`、`stl.porosity_manifest`）。原文件不随包，工具不重算容器体积，只核对 STL 跨度、独立积分孔隙率与清单字段之间的一致性。
+- 单独的 STL / VTK / 3MF / GLB / G-code 文件：没有能区分 2026-12-20 修复前后的标记（`platform` 版本号相同），只能量跨度。2026-12-21 起新导出的 STL（头 80 字节）与 VTK（头注）写明实际换算因子 `mm per wc=…`（外部容器下 = wc 域全宽 ÷ 2π，20 mm 立方壳约 3.350630），可以据此确认文件采用的尺度口径；此前导出的文件没有这一段。
+
+**在切片器或 CAD 里复核单位和跨度**
+
+1. 导入后读包围盒的 X / Y / Z 跨度。STL 本身没有单位，切片器按 mm 读；3MF 文件头声明 `unit="millimeter"`；VTK 头部注明 `units=mm`；GLB 顶点按毫米写入、单位记在 `asset.extras.units`，按 glTF 规范以米解释的查看器会把它显示小 1000 倍，量度时以数值为准。
+2. 与容器原文件的包围盒比较。修复后的导出比原容器略大——等值面在容器壁附近有离散外凸，20 mm 立方壳实测每轴 +0.09～+0.44 mm，40 mm 立方壳 +0.42～+0.88 mm。跨度约为原容器的 3.14 倍，就是修复前的文件。
+3. G-code 不能靠改比例挽救：层高、线宽和挤出量是按错误尺度算出来的，只能重新导出。
+
+**何时重新导出**
+
+- 文件要用于打印、仿真或量测，而且它从未被缩放：用修复后的平台重新上传同一个容器文件、按原参数重新导出，再量一次跨度。
+- 修复前导出后已经按 1/π 缩小并使用过的文件：当时得到的几何是对的，保留即可；新导出的文件不要再缩。
+- 只要 STL 几何、不引用任何读数时可以不重导：在切片器里按 1/π 缩放后，量得跨度与原容器相符即可。这个做法只适用于纯网格文件。
+- 要引用比表面积、渗透率这类带长度单位的读数时必须重导：修复前的外部容器文件按错误尺度计算。一份 20 mm 立方壳的交付包里 `svRatio` 为 3.0495 /mm（修复后 0.5794 /mm），`permeability_mm2` 为 0.008993 mm²（修复后 0.2491 mm²）。孔隙率与 Gibson-Ashby 模量不含长度单位，前后相同。
+
+不要把所有旧文件统一除以 π：内建容器的文件本来就是对的，已经缩小过的文件会被缩小两次，G-code 不能按比例缩放，随包的读数也不会因此变对。
+
+**界面状态与正式导出数据的引用**
+
+状态区的读数旁有一个有效性标签，随当前显示的网格变化：
+
+| 标签 | 含义 |
+|---|---|
+| 预览估算 | 拖动过程中的快速估算，不是正式读数 |
+| 网格未闭合（读数未验收） | 当前网格有开放边或非流形边，孔隙率、模量、渗透率只能当观察值 |
+| 网格闭合（未审计） | 网格闭合，但还没有经过导出门的水密审计 |
+| 交付已验收 | 最近一次正式导出已对当前网格完成水密审计 |
+| 网格未通过审计（读数未验收） | 最近一次正式导出的审计没有通过，拦截卡同时给出处理动作 |
+
+改动任何设计参数后，标签回到前三种状态之一。引用读数以导出文件为准，不以界面截图为准：
+
+- JSON 侧车（`version` 2.4）：`mesh` 段给出 `meshHash`、`resolution`、`isoUsed`、`isoSource`、`porosityTarget`、`porosityMesh`、`mmPerWc`、`audit` 与 `validity.status`；`metrics.validity` 为 `accepted` 时才可以引用。审计未通过时仍可导出，状态记为 `audit-failed`。
+- 交付包 `manifest.json` 的 `modelProvenance` 列出同样的字段。
+- BibTeX 的 `annote` 写明网格来源与精度，审计未通过的条目以 `UNVALIDATED` 开头；配图 PNG 的文本元数据带同样的标识。
+- 设计文件 `design.json` 的 `validity.status` 是 `design-only`：只保存参数，不含网格与读数。
+- 同一设计的冷启动、回访以及两种导出顺序（JSON → BibTeX → ZIP → STL，或 ZIP → 配图 → BibTeX → JSON）取同一个正式网格，`meshHash` 相同。
+- 外部容器不随包保存：JSON 侧车的 `reproducibility.requiresContainerFile` 为 `true`，重现时必须重新上传原文件（`container.fingerprint` 是原文件的内容指纹），分享链接恢复不了外部容器。
+
+## 8. 支持范围
 
 - **场景四件套**：本项目导出的二进制 STL、C3D8 体素压缩模板 INP、`reportVersion 2` 报告。早期版本的报告可读，但旧文案风险会以提示列出，Rp0.2 错标判为不合格。
-- **Web 交付包**：`tpms-delivery/1.0` 的 STORED ZIP（平台“导出交付包”的原始产物，未二次压缩），限立方体容器的标准曲面设计。
-- **给出退出码 4 的情形**：ASCII STL、非本项目模板的 INP、压缩存储或 ZIP64 的包、外部 STL 容器（总宽为空时不按周期推断）、圆柱容器的包、带端板、渐变或自定义公式的设计、超过读取预算的文件。合法的渐变设计不交 INP，对应项标为不适用。
+- **Web 交付包**：`tpms-delivery/1.0` 的 STORED ZIP（平台“导出交付包”的原始产物，未二次压缩），限立方体、圆柱或外部 STL 容器的标准曲面设计；外部容器包须清单带完整的 `container` 段。
+- **给出退出码 4 的情形**：ASCII STL、非本项目模板的 INP、压缩存储或 ZIP64 的包、清单缺 `container` 段或字段不全的外部 STL 容器包（总宽为空时不按周期推断）、带端板、渐变或自定义公式的设计、超过读取预算的文件。合法的渐变设计不交 INP，对应项标为不适用。
 
-圆柱容器说明：平台只在个别参数下能导出圆柱容器交付包（是否通过水密门取决于等值面与网格的对齐，随分辨率不单调、不收敛；实测 Gyroid、k=1–5、目标 50–95% 共 135 组里 2 组可导出）。这类包的直径、高度与 πL³/4 分母核对尚未实现，工具如实给出退出码 4，不按立方体口径下结论。
+圆柱容器说明：平台只在个别参数下能导出圆柱容器交付包（是否通过水密门取决于等值面与网格的对齐，随分辨率不单调、不收敛；实测 Gyroid、k=1–5、目标 50–95% 共 135 组里 2 组可导出）。工具 1.1.0 起按圆柱口径验收这类包：直径 × 2 与高度均对清单总宽，截面圆（相对 z 轴的最大径向距离 ≈ 直径/2），孔隙率分母 πL³/4，并与清单 `porosityMesh`、E*/Es 交叉核对。三轴跨度分不出立方体与圆柱，把立方体几何标成圆柱会在截面圆一项被拦下。
 
 回归测试有两个入口。CI（Linux）只跑代表性子集，本地跑完整矩阵：
 
@@ -174,6 +230,10 @@ node tpms/.verify/delivery_zip_e2e.mjs                                     # 真
 TPMS_SCALE_QUICK=1 node tpms/.verify/scale_consistency_check.mjs           # 尺度一致性矩阵，CI 子集（R48）
 node tpms/.verify/scale_consistency_check.mjs                              # 本地完整矩阵（R48+R96，约 5 分钟/18 核）
 node tpms/.verify/scale_ui_e2e.mjs                                         # 显式总宽的界面链路，需要 Playwright 与 Chrome
+TPMS_CONTAINER_QUICK=1 node tpms/.verify/mesh_container_units_check.mjs    # 外部容器尺度换算，CI 短回归（约 1.5 分钟）
+node tpms/.verify/mesh_container_units_check.mjs                           # 本地完整矩阵（49 项，约 6–10 分钟/18 核），可加 TPMS_CONTAINER_CSV=<路径> 导出逐例 CSV
+node tpms/.verify/build_binding_e2e.mjs                                    # 重建请求绑定（校正回原分辨率、旧结果作废、回访缓存），需要 Playwright 与 Chrome（13 例，约 2.5–4 分钟）
+node tpms/.verify/export_snapshot_e2e.mjs                                  # 正式导出快照（两种导出顺序、下载期改参取消、非水密拦截、外部容器各格式独立读回与拒绝分支），需要 Playwright 与 Chrome（14 例，约 7–8 分钟）
 ```
 
-两个浏览器脚本默认测 `docs/platform`，`TPMS_E2E_DEPLOY=<目录>` 可改指隔离构建；`TPMS_SCALE_CSV=<路径>` 导出逐组矩阵 CSV。这些是独立专项，不计入 `run_ci_suite` 的门数。
+浏览器脚本默认测 `docs/platform`，`TPMS_E2E_DEPLOY=<目录>` 可改指隔离构建；`TPMS_SCALE_CSV=<路径>` 导出逐组矩阵 CSV。这些是独立专项，不计入 `run_ci_suite` 的门数。

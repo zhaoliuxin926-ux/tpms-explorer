@@ -9,8 +9,10 @@
 //                                → 退出 3，且失败项精确为 zip.metrics_claim。不依赖任何历史目录，旧错误包的拒绝能力由此钉住。
 //   C 由 A、B 两个真实包派生的矛盾包（换入另一版 design.json，CRC 与清单摘要同步更新；非浏览器产出）
 //                                → zip.design_vs_manifest 拒绝（退出 3）
-// 圆柱容器不在本测试范围：本任务书场景（Gyroid、目标 75%、k=1–3）的界面导出被水密门拦截，拿不到真包；
-// 界面在个别参数下能导出圆柱容器（实测 Gyroid k=2、目标 60% / 82%），但 check-delivery 对圆柱包尚未支持（退出 4）。
+//   D 圆柱容器（周期 2、目标 60%、自动总宽 2 mm——界面实测可导出的参数窗；本任务书 75% / k=1–3 的圆柱导出被水密门拦截）
+//                                → 工具 1.1.0（2026-12-21）起按圆柱口径验收（直径 × 2 与高度 = 总宽、截面圆、包络 πL³/4），退出 0。
+//                                【历史】工具 1.0.x 对圆柱包一律退出 4（当时未实现圆柱口径核对）。
+// 外部 STL 容器包的真实下载 → 工具链路由 export_snapshot_e2e.mjs 的 X5a 覆盖；合成容器包用例在 check_delivery_test.mjs（E11c–E11e）。
 // 依赖：tpms/.verify/node_modules/playwright 与本机 Chrome（TPMS_CHROME_PATH 或默认安装路径 / channel）。
 // 部署物：默认 docs/platform；TPMS_E2E_DEPLOY=<目录> 指定隔离构建（同步前验证）。
 // 缺浏览器或 Playwright → 退出 2（阻塞，不得记为通过）。
@@ -222,6 +224,35 @@ try {
     assert.equal(byId(c.json)['zip.crc'].status, 'pass');
     assert.equal(byId(c.json)['zip.manifest'].status, 'pass');
     return byId(c.json)['zip.design_vs_manifest'].measured;
+  });
+
+  // ── D：圆柱容器（周期 2、目标 60%、自动总宽——界面实测可导出的参数窗；2026-12-21 工具 1.1.0 起支持圆柱口径）──
+  let D = null;
+  await run('D0 界面切到圆柱容器（周期 2、目标 60%、自动总宽），等界面重建静默后下载交付包', async () => {
+    const before = await statsOf(page);
+    await page.evaluate(() => document.querySelector('#sw-auto')?.click());
+    await setControl(page, 'cell-size', '2');
+    await setControl(page, 'porosity', '60');
+    await page.evaluate(() => document.querySelector('[data-container="cylinder"]')?.click());
+    await waitRebuildSettled(page, before);
+    D = await downloadPkg('D-cylinder-k2-p60');
+    const m = JSON.parse(readLocalEntries(readFileSync(D.file)).get('manifest.json').toString('utf8'));
+    assert.equal(m.modelProvenance.containerShape, 'cylinder', `清单容器 ${m.modelProvenance.containerShape}`);
+    assert.equal(m.sizeContract.totalWidthMm, 2, `清单总宽 ${m.sizeContract.totalWidthMm} mm`);
+    return `${D.suggested}，清单 R${m.modelProvenance.resolution}，validity ${m.modelProvenance.validity?.status}`;
+  });
+  await run('D1 圆柱包交给工具：按圆柱口径验收（直径与高度 = 总宽、截面圆、包络 πL³/4），退出 0', () => {
+    assert.ok(D, '需要 D0 的圆柱包');
+    const d = runTool(D.file, 'D-cylinder-k2-p60');
+    assert.equal(d.json.exitCode, 0, JSON.stringify(d.json.checks.filter((c) => c.status !== 'pass' && c.status !== 'not_applicable').map((c) => [c.id, c.reason ?? c.measured])));
+    assert.equal(d.status, 0);
+    const ids = byId(d.json);
+    assert.equal(ids['stl.cross_section']?.status, 'pass', `截面圆 ${JSON.stringify(ids['stl.cross_section'])}`);
+    assert.equal(ids['zip.scope']?.status, 'pass');
+    const cyl = d.json.facts.cylinder;
+    assert.ok(Math.abs(cyl.envelopeMm3 - (Math.PI * cyl.diameterMm ** 3) / 4) <= 1e-12, `包络 ${cyl.envelopeMm3} ≠ πL³/4`);
+    assert.ok(Math.abs(d.json.facts.porosity.stl - (1 - d.json.facts.porosity.volume / cyl.envelopeMm3)) <= 1e-12, '孔隙率分母应为 πL³/4');
+    return `直径 ${cyl.diameterMm} mm，径向最大距离 ${cyl.maxRadialMm.toFixed(4)} mm，STL 孔隙率 ${(d.json.facts.porosity.stl * 100).toFixed(3)}%（分母 πL³/4 = ${cyl.envelopeMm3.toFixed(4)} mm³）`;
   });
 } catch (e) {
   record('流程异常 — ' + String(e?.message ?? e).split('\n')[0], false);

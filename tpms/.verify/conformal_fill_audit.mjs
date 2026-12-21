@@ -280,6 +280,7 @@ function fillTorus(blend) {
     hybrid: { enabled: false, typeB: 'diamond', blendFunction: 'sigmoid', blendCenter: 0, blendWidth: 1 },
     customFormula: '', endplateMm: 0,
     containerMeshSdf: mr.sdf, containerBlend: blend, containerVolumePhys: mr.volumePhys,
+    containerMmPerPhys: mr.domain.scale, // 【2026-12-20 第三轮】容器原始尺度（mm/phys）必须随 SDF 下发，缺失即 fail-closed
   }, globalBufferPool);
   return { res, mr };
 }
@@ -344,10 +345,17 @@ function fillTorus(blend) {
   Math.abs(hard.res.porosityEstimate - 0.65) <= 0.06
     ? ok('C3 孔隙率分母闭环：porosityEstimate ≈ 目标（容器散度体积分母）', 'est=' + (hard.res.porosityEstimate * 100).toFixed(2) + '% vs 目标 65%')
     : bad('C3 孔隙率分母', 'est=' + (hard.res.porosityEstimate * 100).toFixed(2) + '%（盒分母污染时 ≈95%）');
-  const envExp = hard.mr.volumePhys * Math.pow(6 / 2, 3); // periods=6 → mm³
+  // 【2026-12-20 第三轮】包络 = volumePhys × domain.scale³（容器原文件 mm³；环面 R=14/r=6 外径 40 mm → 解析 2π²·14·6² ≈ 9927 mm³）。
+  // 旧断言 × (periods/2)³ 把 40 mm 的环面当成 6 mm（28.7 mm³，小 346 倍）——修复前失败证据：
+  // 第三轮目录 logs/t1-conformal-before-2-old-assert.log（FAIL 9916.19 vs 28.69）。
+  const envExp = hard.mr.volumePhys * hard.mr.domain.scale ** 3;
+  const torusAnalytic = 2 * Math.PI ** 2 * 14 * 6 ** 2;
   hard.res.envelopeVolume > 0 && Math.abs(hard.res.envelopeVolume - envExp) <= 1e-9 * envExp
-    ? ok('C3 envelopeVolume = 容器体积×(periods/2)³ 单位换算闭环', hard.res.envelopeVolume.toFixed(4) + ' mm³')
+    ? ok('C3 envelopeVolume = 容器体积 volumePhys×scale³（原文件 mm³）', hard.res.envelopeVolume.toFixed(4) + ' mm³')
     : bad('C3 envelopeVolume 换算', hard.res.envelopeVolume + ' vs ' + envExp);
+  Math.abs(hard.res.envelopeVolume - torusAnalytic) <= 0.01 * torusAnalytic && Math.abs(hard.res.mmPerWc - hard.mr.domain.scale / Math.PI) <= 1e-12 * hard.res.mmPerWc
+    ? ok('C3 包络对拍环面解析体积（≤1%）且 mm/wc = domain.scale/π', `${((hard.res.envelopeVolume / torusAnalytic - 1) * 100).toFixed(3)}% vs 解析；mm/wc=${hard.res.mmPerWc.toFixed(6)}`)
+    : bad('C3 包络解析对拍 / 尺度因子', `${hard.res.envelopeVolume} vs ${torusAnalytic}；mmPerWc=${hard.res.mmPerWc}`);
   // 贴合度：顶点重算解析 SDF（torus），穿出壁面（sdf>容差）计 0
   const g = makeTorus(14, 6, 128, 48);
   const buf = toBinarySTL(g.positions, g.indices);

@@ -126,7 +126,14 @@ jobs:
       #   scale_consistency    尺度一致性矩阵：CI 只跑代表性子集 TPMS_SCALE_QUICK=1（R48）；
       #                        本地完整矩阵不带该变量（R48+R96，约 5 分钟/18 核，可加 TPMS_SCALE_CSV=<路径> 导出）
       #   scale_ui_e2e         显式总宽的界面链路（缓存命中/导出重建/下载期改参取消/推荐链写回）
-      # 两个浏览器专项跑在本步之前的 CI 本地构建副本 docs/platform 上（默认部署物；TPMS_E2E_DEPLOY 可改指隔离构建）。
+      # 浏览器专项跑在本步之前的 CI 本地构建副本 docs/platform 上（默认部署物；TPMS_E2E_DEPLOY 可改指隔离构建）。
+      # 【2026-12-20 第三轮 外部容器尺寸与导出一致性】同为独立专项，不进 run_ci_suite 的 SCHEDULE（主套件门数不变）：
+      #   mesh_container_units_check  外部容器尺度换算（wc↔mm / 包络 / 孔弹与热导解析预测 / 序列化往返）：
+      #                        CI 只跑短回归 TPMS_CONTAINER_QUICK=1（本地约 80–100 s）；本地完整矩阵不带该变量（49 项，约 6–10 分钟/18 核）
+      #   build_binding_e2e   重建请求绑定（割线校正回原 R / 旧结果重放与伪造 / 回访缓存零 Worker 请求 / 全程无降档，13 例，本地约 2.5–4 分钟）
+      #   export_snapshot_e2e 正式导出快照（两种导出顺序一致 / 下载期改参与换容器取消 / 非水密拦截 / 20 mm 外部壳 STL 独立积分
+      #                        与其余网格类格式读回 / 体素类与脚本分支拒绝导出，14 例，本地约 7–8 分钟）
+      #                        （时长为 18 核工位机本地实测）
       - name: Reproducible scenario and export contract smoke tests
         if: runner.os == 'Linux'
         run: |
@@ -137,6 +144,9 @@ jobs:
           node tpms/.verify/delivery_zip_e2e.mjs
           TPMS_SCALE_QUICK=1 node tpms/.verify/scale_consistency_check.mjs
           node tpms/.verify/scale_ui_e2e.mjs
+          TPMS_CONTAINER_QUICK=1 node tpms/.verify/mesh_container_units_check.mjs
+          node tpms/.verify/build_binding_e2e.mjs
+          node tpms/.verify/export_snapshot_e2e.mjs
 
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform

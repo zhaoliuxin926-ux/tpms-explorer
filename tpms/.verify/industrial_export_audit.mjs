@@ -162,6 +162,9 @@ for (const [type, ep] of [['gyroid', 0], ['gyroid', 1.2]]) {
   const mm = wcToMmFactor(3);
   const vtk = buildVTK(res.positions, res.indices, mm);
   vtk.startsWith('# vtk DataFile Version 3.0\n') ? ok('VTK 文件头 magic') : bad('VTK 文件头', vtk.slice(0, 40));
+  // 【第三轮补做 2026-12-21】头注写明实际换算因子（mm/wc = 周期数 ÷ 2π）与 wc 域全宽（= 周期数 mm）；旧文案「cellSize or normalized domain mm」在显式总宽 / 外部容器下不成立
+  vtk.includes(`uniform scale (mm per wc=${mm.toFixed(6)}; wc domain width=${(2 * Math.PI * mm).toFixed(4)} mm)`)
+    ? ok('VTK 头注写明实际 mm/wc 与 wc 域全宽', `${mm.toFixed(6)} mm/wc`) : bad('VTK 头注换算因子', vtk.split('\n')[1]);
   /ASCII\nDATASET POLYDATA\n/.test(vtk) ? ok('VTK ASCII POLYDATA') : bad('VTK dataset 声明');
   const ptsM = vtk.match(/POINTS (\d+) float\n/);
   const polyM = vtk.match(/POLYGONS (\d+) (\d+)\n/);
@@ -200,5 +203,5 @@ for (const [type, ep] of [['gyroid', 0], ['gyroid', 1.2]]) {
 }
 
 console.log(`\n== RESULT: ${pass} PASS / ${fail} FAIL ==`);
-  if (pass < 24) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 24（GLB+3MF 12 + VTK/VTI 12，2026-09-22 P1-12 补覆盖）'); process.exit(1); }
+  if (pass < 25) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 25（GLB+3MF 12 + VTK/VTI 12，2026-09-22 P1-12 补覆盖；2026-12-21 补 VTK 头注换算因子钉 +1）'); process.exit(1); }
 process.exit(fail ? 1 : 0);

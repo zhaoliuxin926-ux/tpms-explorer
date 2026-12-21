@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-export const TOOL_VERSION = '1.0.0';
+export const TOOL_VERSION = '1.1.0';   // 1.1.0（2026-12-21）：Web 交付包新增外部 STL 容器包与圆柱容器包的验收（此前退出 4）
 
 /** 基体材料表：镜像自 gibson-ashby.ts（BASE_MODULUS / BASE_YIELD_STRENGTH）与 tpms.mjs（POISSON_BY_MATERIAL）。
  *  两处若有改动须同步本表——check_delivery_test.mjs 对源码逐项钉死，防镜像漂移。 */

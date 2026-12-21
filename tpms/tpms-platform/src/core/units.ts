@@ -53,6 +53,39 @@ export function effectiveMmFactor(periods: number, specimenSizeMm: number | null
 }
 
 /**
+ * 【2026-12-20 第三轮】外部 STL 容器的尺度入口（单一来源）。
+ *
+ * 三套坐标互不混算：
+ *   · 原始 STL：毫米；原点与朝向随原文件（容器中心偏移是另一项变换，不并入尺度）
+ *   · phys：容器归一化域 [-1,1]³；d = domain.scale = 最长轴半宽 / 0.95（mm/phys，computeMeshSDF）
+ *   · wc：Surface Nets 输出域 [-π,π]³，且 wc = phys × π
+ * 所以 mm/wc = d/π；容器体积 mm³ = volumePhys × d³；表面积 mm² = wc 面积 × (d/π)²。
+ *
+ * 容器自带固有毫米尺度，与「1 period = 1 mm」及显式总宽都无关。d 缺失、非有限或非正时
+ * 一律抛错，不得回退每周期 1 mm 的 legacy 因子——20 mm 立方壳曾因此导出成约 63 mm。
+ */
+export function containerMmPerWc(mmPerPhys: number | null | undefined): number {
+  if (typeof mmPerPhys !== 'number' || !Number.isFinite(mmPerPhys) || mmPerPhys <= 0)
+    throw new Error('外部容器尺度无效（应传 computeMeshSDF 的 domain.scale，mm/phys，有限且 > 0）——不得回退每周期 1 mm 口径');
+  return mmPerPhys / Math.PI;
+}
+
+/** 外部容器封闭体积（mm³）= volumePhys（phys³）× d³；volumePhys 非法即抛错（不回退 AABB 盒体积） */
+export function containerVolumeMm3(volumePhys: number | null | undefined, mmPerPhys: number | null | undefined): number {
+  if (typeof volumePhys !== 'number' || !Number.isFinite(volumePhys) || volumePhys <= 0 || volumePhys > 8)
+    throw new Error('外部容器体积无效（应传 computeMeshSDF 的 volumePhys，phys³，(0,8]）');
+  return volumePhys * Math.pow(containerMmPerWc(mmPerPhys) * Math.PI, 3);
+}
+
+/**
+ * 生效 wc→mm 因子的唯一解析口：外部容器优先（容器自带尺度），否则显式总宽，否则 legacy。
+ * 所有 mm 口径的导出与测量都必须经本函数，禁止各处再写 `meshCont ? meshCont.scale : effMm(s)`。
+ */
+export function resolveMmPerWc(periods: number, specimenSizeMm: number | null | undefined, containerMmPerPhys?: number | null): number {
+  return containerMmPerPhys != null ? containerMmPerWc(containerMmPerPhys) : effectiveMmFactor(periods, specimenSizeMm ?? null);
+}
+
+/**
  * 网格分辨率的「每周期格数」系数。
  * I-WP / F-RD / Neovius 的公式含 cos(2kx) 与 cos³ 积项，特征空间频率高于
  * 基频曲面（谐波至 2k~3k）；相同 R 下每特征周期的格数减少，弦切离散误差

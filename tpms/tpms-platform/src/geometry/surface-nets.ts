@@ -32,7 +32,7 @@ import { radialGradTransform, schwarzPPhase, radialGradThresholdAt, validateRadi
 import { createHierarchicalField } from '../core/hierarchical-functions';
 import { createNeuralField } from '../core/neural-implicit-field';
 import { computeSurfaceArea, computeEnvelopeVolume, computeSvRatio } from '../physics/surface-area';
-import { wcToMmFactor } from '../core/units';
+import { containerMmPerWc, wcToMmFactor } from '../core/units';
 import { computeVertexColors } from './vertex-coloring';
 import { orientSurface } from './mesh-orientation';
 import { buildPeriodicSurface } from './periodic-surface';
@@ -367,6 +367,11 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
   if (meshSdf && !(typeof params.containerVolumePhys === 'number'
     && Number.isFinite(params.containerVolumePhys) && params.containerVolumePhys > 0 && params.containerVolumePhys <= 8))
     throw new Error('mesh 容器缺少有效体积参数 containerVolumePhys（应传 computeMeshSDF 的 volumePhys）——孔隙率分母不可回退 AABB 盒，fail-closed');
+  // 【2026-12-20 第三轮】容器原始尺度（mm/phys）必须随 SDF 一起传入。缺了它，面积/包络/固相体积
+  // 只能回退「每周期 1 mm」的 legacy 因子：20 mm 立方壳按 k=4 算出包络 54.9 mm³（实为 8000 mm³）。
+  if (meshSdf && !(typeof params.containerMmPerPhys === 'number'
+    && Number.isFinite(params.containerMmPerPhys) && params.containerMmPerPhys > 0))
+    throw new Error('mesh 容器缺少有效尺度参数 containerMmPerPhys（应传 computeMeshSDF 的 domain.scale，mm/phys）——不得回退每周期 1 mm 口径，fail-closed');
 
   const boundArr = pool.boundArr.subarray(0, N * N * N);
   let containerInside = 0;
@@ -1478,16 +1483,16 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
   // ──────────────────────────────────────────────────────────────
   // 11. 几何指标：表面积、包围体积、比表面积 Sv
   // ──────────────────────────────────────────────────────────────
-  // 分母（表观体积）：mesh 容器 = 自身散度体积（phys³ × (periods/2)³ = mm³，
-  // 与立方盒 periods³ 同单位系——cube 校验：phys 盒体积 8 × periods³/8 = periods³ ✓；
-  // 容器有固有 mm 尺度、与显式总宽互斥，不消费 mmPerWc）；
+  // 分母（表观体积）：mesh 容器 = 自身散度体积 volumePhys（phys³）× containerMmPerPhys³（d³，mm³/phys³），
+  // d = domain.scale = 最长轴半宽/0.95；cube 校验：phys 域 [-0.95,0.95] 立方 × d = 1.9d mm 边长 ✓。
   // cube/cylinder = 解析包络（cylinder πL³/4 自 2026-09 前即正确）。
-  // mm 因子（批六）：显式总宽经 BuildParams.mmPerWc 传入，缺省回落 legacy 因子。
-  // mesh 容器有固有尺度、与显式总宽互斥：面积/包络/固相体积一律用容器自身口径，不消费 mmPerWc
-  //（此前面积用 mmPerWc 而包络用 legacy——显式总宽残留时 Sv 的分子分母异尺度）。
-  const mmPerWc = meshSdf ? wcToMmFactor(params.periods) : (params.mmPerWc ?? wcToMmFactor(params.periods));
+  // mm 因子：wc = phys × π，故 mesh 容器的 mm/wc = d/π（units.containerMmPerWc）；内建容器 = 显式总宽
+  // 经 BuildParams.mmPerWc 传入，缺省回落 legacy 因子。
+  // 【2026-12-20 第三轮】此前 mesh 容器一律用 legacy 因子 wcToMmFactor(periods)、包络用 (periods/2)³——
+  // 等于假定「容器全宽 = 周期数 mm」，与容器原文件的毫米尺寸无关（20 mm 壳包络 54.9 mm³，实为 8000）。
+  const mmPerWc = meshSdf ? containerMmPerWc(params.containerMmPerPhys) : (params.mmPerWc ?? wcToMmFactor(params.periods));
   const envVolumeMm3 = meshSdf
-    ? params.containerVolumePhys! * Math.pow(params.periods / 2, 3)
+    ? params.containerVolumePhys! * params.containerMmPerPhys! * params.containerMmPerPhys! * params.containerMmPerPhys!
     : computeEnvelopeVolume(mmPerWc, params.containerShape);
   let surfaceArea = 0;
   let envelopeVolume = 0;
@@ -1581,6 +1586,8 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
     rawIndexSolidFraction,
     /** 网格是否闭合（统一绕向时的边配对：开放边 0 且非流形边 0）；false 时体积只是估计 */
     meshClosed,
+    /** 本结果指标所用的 wc→mm 因子（外部容器 = domain.scale/π）——导出顶点必须用同一因子 */
+    mmPerWc,
     nmEdgeCount,
     buildTimeMs,
   };

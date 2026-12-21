@@ -531,6 +531,7 @@ GitHub Actions 三平台矩阵自门禁 rolldown 化以来从未绿过（上次 
 
 **门禁（+9 断言）**：
 - conformal_fill_audit 10→15：C1 容器体积散度定理 ≡ 解析（torus 2π²Rm·rm²/scale³，实测偏差 0.325% 弦化）；C3 孔隙率分母闭环（torus p0.65 目标 → est 61.61%——盒污染时 ≈95% 必红）；C3 envelopeVolume×(periods/2)³ 换算闭环（28.6939 mm³ 精确）；守卫 10→14
+  - **2026-12-20 第三轮更正**：上条 C3 包络期望值有误——夹具当时没有把容器原始尺度（`containerMmPerPhys`）随 SDF 下发，`×(periods/2)³` 把外径 40 mm 的环面（R=14/r=6）当成 6 mm，28.69 mm³ 比解析值 2π²·14·6² ≈ 9927 mm³ 小 346 倍。第三轮夹具补齐尺度、包络改按 volumePhys×d³（d = 最长轴半宽/0.95）计算后，旧断言在新实现上读回 9916.19 mm³ 而失败（修复前失败证据：第三轮运行目录 `logs/t1-conformal-before-2-old-assert.log`）；新断言改为环面解析体积对拍（≤1%）并核对 mm/wc = d/π，30→31 PASS，守卫阈值 30 未动
 - selftest 47→49：scenario cylinder（k=2 R64——k=4 柱面薄壁自触非收敛，实测 nm 32/56）体素分母 π/4 锚（实测 78.81%）+ 孔隙率收敛锚（voxel 0.6005 vs 目标 0.6——旧全盒口径 ≈0.686 必红）；补上此前缺失的 pass 守卫（47 基线——PROJECT_SUMMARY「每门带守卫」宣称终成真）
 
 ## 下一步（更新）

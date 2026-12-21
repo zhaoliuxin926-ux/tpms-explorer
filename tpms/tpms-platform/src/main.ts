@@ -17,7 +17,7 @@ import {
   isHeavySimCancelledError,
 } from './worker/heavy-sim-bridge';
 import TpmsWorker from './worker/tpms-worker.ts?worker';
-import type { WorkerResponse, AppState, BuildParams, MaterialPreset } from './types';
+import type { WorkerResponse, AppState, BuildParams, MaterialPreset, FrameTier, IsoSource, CorrectionRecord, AppliedFrame, FrameGeometry } from './types';
 import type { SliceAxis } from './types';
 import { computePhysicsMetrics, estimateAnisotropicStiffness, BASE_MODULUS, BASE_YIELD_STRENGTH, plateauStress } from './physics/gibson-ashby';
 import { analyzeTortuosity3D } from './physics/tortuosity';
@@ -31,18 +31,18 @@ import { evaluateFieldGPU, probeGpuAvailability, type GpuFieldConfig } from './g
 import { analyzeSection, analyzeIslands3D, isSolidAt, type SectionAnalysisParams } from './physics/percolation-analysis';
 import { mapGeometry } from './core/manifold-mapping';
 import type { PhysicsMetrics } from './types';
-import { getTpmsFunction, TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
-import { solveIsoAnalytic, correctionFeedback } from './core/porosity-solver';
+import { TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
+import { correctionFeedback, secantStepIso, secantWins, type SecantFix } from './core/porosity-solver';
 import { analyzeHierarchical } from './core/hierarchical-functions';
 import { computeCrush, computeModal } from './physics/impact-energy';
 import { downloadBlob, downloadText } from './export/download';
 import { baseIso } from './export/vti-field';
-import { geoCache, geoCacheSet, geoCacheTouch, cacheKey } from './geometry/geo-cache';
+import { geoCache, geoCacheSet, geoCacheTouch, cacheKey, cachedFrameValid, frameTierRank, type GeoCacheEntry } from './geometry/geo-cache';
 import { initTheme } from './ui/theme';
 import { flashToast } from './ui/toast';
 import { bindKeyboardShortcuts, toggleShortcutHelp } from './ui/shortcuts';
 import { initGestures } from './ui/gestures';
-import { DISPLAY_SCALE, hdResolution, l2Resolution } from './core/units';
+import { DISPLAY_SCALE, hdResolution, l2Resolution, resolveMmPerWc } from './core/units';
 import type { YieldCriterionKind } from './physics/yield-surface';
 import type { YieldViewer } from './viewers/yield-viewer';
 import type { PhononicResult } from './physics/phononic-bandgap';
@@ -59,7 +59,7 @@ import { bindSidebarController, refreshTaskFlow, revealTargetForNavigation } fro
 import { matchExplNeighborhood, formatExplBand, formatExtrapolation, formatFluidBand, formatPbcBand } from './core/calibrated-benchmarks';
 import { registerSimController, setSimProgress, bindPlasticityButtons } from './controllers/sim-controller';
 import { baseGeo, setBaseGeo, lastImpactStats, setLastImpactStats } from './core/app-context';
-import { registerExportController, runSweep, enterFigureMode, handleExport, resolveBuildTrio, voxelUnsupportedReasons, abortSweep, buildDesignFile } from './controllers/export-controller';
+import { registerExportController, runSweep, enterFigureMode, handleExport, resolveTierIso, voxelUnsupportedReasons, abortSweep, buildDesignFile } from './controllers/export-controller';
 import {
   bindAgentController, awaitNextRebuild, runPendingNLExport,
   isNlRebuildPending, setNlRebuildPending, nlAppend,
@@ -71,7 +71,7 @@ import {
 } from './platform/runtime-adapter';
 import { morphoFromVoxels, bindScaffoldSim } from './controllers/scaffold-sim-controller';
 import { bindFileDrop } from './ui/file-drop';
-import { effMm, effWidthMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
+import { effMm, geometryStateKey, meshContTag, buildRequestKey, effectiveColoring, setMeshContGetter, setFieldAvailableFn } from './core/state-helpers';
 import {
   updateFormulaDisplay,
   updateTips,
@@ -124,13 +124,11 @@ let bridge: WorkerBridge;
 let meshFill: THREE.Mesh | null = null;
 let meshStrut: THREE.LineSegments | null = null;
 let lastPorosityEstimate = 0;
-/** exact 路径一次性网格割线：解析 iso* 后若网格实测偏差大，用斜率再调一档（防环：forceExactIso 只消费一次） */
-let pendingExactFix: { target: number; slope: number; iso: number; band?: [number, number]; stateSig?: string } | null = null;
-let forceExactIso: { iso: number; stateKey: string } | null = null;
-/** 同状态最后一次 exact 完成帧 iso（含割线）——导出侧复用，避免只拿解析根与屏幕不一致 */
-let lastExactIso: { iso: number; stateSig: string } | null = null;
-/** 当前 in-flight 构建是否走 exact（preview/legacy 二分不得写入 lastExactIso） */
-let lastBuildUsedExact = false;
+/**
+ * 【2026-12-20 第三轮 T2】exact 路径的一次性割线校正不再经全局 pendingExactFix / forceExactIso 转手
+ *（原实现按返回 R 登记键、却调普通 L2 重建消费：校正 iso 被丢弃，且迟到的 L2 帧覆盖高清帧）。
+ * 现由结果处理器按原请求绑定（原设计、原 R、原档位、尝试次数 +1）直接派发，见 dispatchSecant。
+ */
 let lastMeshSolidFraction: number | null = null;
 let nmWarned = false;   // 采样定理警示防刷屏：占比回落后才允许再次提示
 let lastPhysicsMetrics: PhysicsMetrics | null = null;
@@ -199,9 +197,98 @@ let gpuUsable: boolean | null = null;   // null = 尚未探测
 let gpuSeq = 0;
 /** 最新一次完整构建的世代；GPU 预计算和 Worker 返回都必须匹配它。 */
 let buildGeneration = 0;
-let activeBuild: { id: number; requestKey: string; generation: number } | null = null;
+/**
+ * 【2026-12-20 第三轮 T2】请求绑定：派发时冻结，结果返回时逐字段核对。
+ * 同一请求的设计标识 / 生成序号 / 实际 R / iso 来源 / 尝试次数把输入与返回绑在一起——
+ * 改参、换容器、撤销重做、导入、导出抢占后到达的旧响应一律作废。
+ */
+interface BuildBinding {
+  /** 设计标识（geometryStateKey：含容器内容指纹与尺度，不含分辨率与着色） */
+  designSig: string;
+  /** 实际构建分辨率 */
+  resolution: number;
+  /** 请求 iso（exact 路径回报的 isoUsed 必须落在该值上） */
+  iso: number;
+  tier: FrameTier;
+  isoSource: IsoSource;
+  /** 精确校正尝试次数：0 = 首次（解析 iso*），1 = 同 R 一步割线；不再增加（不得无限重试） */
+  attempt: number;
+  /** 校正参数：仅 exact 首次请求携带（斜率 / 钳制域来自求根器，与 CLI 同源） */
+  fix?: SecantFix;
+  /** 校正请求携带：基准候选的登记 / 反馈量 / 完整结果，供“保留更好候选”比较与回退 */
+  base?: { feedback: number; res: WorkerResponse; rec: AppliedFrame };
+  /** 派发时的完整构建参数（校正请求仅替换 iso 后原样重发） */
+  params: BuildParams;
+}
+let activeBuild: ({ id: number; requestKey: string; generation: number } & BuildBinding) | null = null;
 /** 请求指纹对应当前画面中的几何；用于导出前识别“同分辨率但旧状态”。 */
 let lastAppliedGeometryKey: string | null = null;
+/**
+ * 当前画面帧的完整登记（来源 + 观测量，AppliedFrame）。同设计的低档结果不得覆盖它；
+ * 界面读数与导出快照都从这一份取数；状态区按它发布机器可读的帧来源与读数有效性（publishFrameStatus）。
+ */
+let appliedFrame: AppliedFrame | null = null;
+/** 外部容器更换进行中（已选新文件、新容器尚未启用 / 失败）：期间当前容器仍生效，但导出快照视为过期 */
+let meshContPending = false;
+/** 最近一次导出门审计（按设计签名登记；设计变更后不再适用，读数提示自动复位） */
+let lastAudit: { sig: string; status: 'passed' | 'failed'; tier: FrameTier; resolution: number } | null = null;
+
+/** 调度终态：无待执行的防抖 / 升档定时器、无在飞请求 */
+function buildSettled(): boolean {
+  return rebuildTimer === null && hdUpgradeTimer === null && activeBuild === null;
+}
+
+/**
+ * 把画面帧来源与调度终态写进状态区（data-*，机器可读）：自动化据此等待明确的任务终态，
+ * 并逐帧核对“低档结果未覆盖高档”。可见文案另由 updateStats / T3 状态区负责。
+ */
+function publishFrameStatus(): void {
+  const host = document.getElementById('stat-toggle');
+  if (!host) return;
+  const f = appliedFrame;
+  const ds = host.dataset;
+  ds.buildState = buildSettled() ? 'settled' : 'busy';
+  ds.frameTier = f?.tier ?? '';
+  ds.frameResolution = f ? String(f.resolution) : '';
+  ds.frameIso = f ? String(f.iso) : '';
+  ds.frameIsoSource = f?.isoSource ?? '';
+  ds.frameCorrection = f?.correction?.reason ?? '';
+  ds.frameClosed = f?.meshClosed == null ? '' : String(f.meshClosed);
+  ds.frameKey = f?.requestKey ?? '';
+  // 【第三轮 T3】读数有效性：预览估算 / 高清计算（闭合或未闭合）/ 交付已验收 / 网格未通过审计
+  const v = readingValidity();
+  ds.validity = v.code;
+  const chip = document.getElementById('stat-validity');
+  if (chip) {
+    chip.textContent = v.label;
+    chip.title = v.detail;
+    chip.className = 'stat-validity' + (v.cls ? ' ' + v.cls : '');
+    chip.hidden = !v.label;
+  }
+}
+
+/**
+ * 读数有效性（非闭合几何保留观察值，但派生指标标明未验收；没有做完整审计不得显示已通过）。
+ * 审计结果只对同一设计、且不低于被审计档位的帧生效——设计重新有效（改参 / 换容器）后自动回落到帧本身的闭合性。
+ */
+function readingValidity(): { code: string; label: string; cls: string; detail: string } {
+  const f = appliedFrame;
+  if (!f) return { code: 'none', label: '', cls: '', detail: '' };
+  const audit = lastAudit && lastAudit.sig === f.designSig && frameTierRank(f.tier) >= frameTierRank(lastAudit.tier) ? lastAudit : null;
+  const tierName = f.tier === 'preview' ? '预览档' : f.tier === 'l2' ? '中等分辨率档' : f.tier === 'hd' ? '高清档' : '交付升档';
+  const src = `读数来源：${tierName} R${f.resolution}，iso ${f.iso.toFixed(6)}${f.correction?.improved ? '（同 R 一步割线校正）' : ''}`;
+  if (audit && audit.status === 'failed') {
+    return { code: 'audit-failed', label: '网格未通过审计（读数未验收）', cls: 'bad', detail: `${src}；导出门水密审计未通过——孔隙率、模量、渗透率为观察值，未验收` };
+  }
+  if (audit && audit.status === 'passed') {
+    return { code: 'accepted', label: '交付已验收', cls: 'ok', detail: `${src}；网格闭合且已通过导出门水密审计` };
+  }
+  if (f.tier === 'preview') return { code: 'preview', label: '预览估算', cls: '', detail: `${src}；拖动中的快速估算，非正式读数` };
+  if (f.meshClosed === false) {
+    return { code: 'open', label: '网格未闭合（读数未验收）', cls: 'warn', detail: `${src}；网格未闭合——孔隙率、模量、渗透率为观察值，未验收；导出时按交付门独立审计` };
+  }
+  return { code: 'closed', label: '网格闭合（未审计）', cls: '', detail: `${src}；网格闭合，尚未经导出门审计` };
+}
 /** 水平集“应用”是有意保留的低分辨率派生几何，需单独允许导出。 */
 let levelsetOverrideStateKey: string | null = null;
 
@@ -309,6 +396,7 @@ const SWEEP_BUILD_TIMEOUT_MS = 60_000;
 function dispatchFullBuild(
   params: BuildParams,
   stateKey: string,
+  binding: Pick<BuildBinding, 'tier' | 'isoSource' | 'attempt' | 'fix' | 'base'>,
   waitForResult = false,
 ): Promise<WorkerResponse> | undefined {
   const s = getState();
@@ -322,15 +410,18 @@ function dispatchFullBuild(
   const isCurrent = (): boolean =>
     generation === buildGeneration && seq === gpuSeq
       && buildRequestKey(getState(), params.resolution) === stateKey;
+  // 请求绑定在此冻结：设计标识与实际 R 随请求登记，结果返回时逐字段核对
+  const bound = (): BuildBinding => ({ ...binding, designSig: geometryStateKey(s), resolution: params.resolution, iso: params.iso, params });
   const submit = (buildParams: BuildParams): Promise<WorkerResponse> | undefined => {
     if (!isCurrent()) throw new WorkerRequestSupersededError();
     if (waitForResult) {
       const completion = bridge.buildAndWait(buildParams, SWEEP_BUILD_TIMEOUT_MS);
-      activeBuild = { id: bridge.latestRequestId, requestKey: stateKey, generation };
+      activeBuild = { id: bridge.latestRequestId, requestKey: stateKey, generation, ...bound() };
       return completion;
     }
     const id = bridge.build(buildParams);
-    activeBuild = { id, requestKey: stateKey, generation };
+    activeBuild = { id, requestKey: stateKey, generation, ...bound() };
+    publishFrameStatus();
     return undefined;
   };
   // 神经场走 SIREN 前向（WebGPU 指令 IR 不感知）——enabled 时强制 CPU 管线
@@ -565,21 +656,20 @@ bindScaffoldSim();
 registerExportController({
   requestRender,
   scheduleRebuild,
+  scheduleHdUpgrade,
   syncUI,
   refreshTaskFlow,
   loadExport,
   loadGcode,
   rebuild,
-  applyGeometry,
   onWorkerError,
   meshContParams,
   meshSdfEnsure,
-  schedulePercolation,
-  scheduleMicroPhysics,
   awaitNextRebuild,
   get ctx() { return ctx; },
   get bridge() { return bridge; },
   get meshCont() { return meshCont; },
+  get meshContPending() { return meshContPending; },
   taskFlow,
   get rebuildTimer() { return rebuildTimer; },
   set rebuildTimer(v) { rebuildTimer = v; },
@@ -592,25 +682,18 @@ registerExportController({
   get gpuSeq() { return gpuSeq; },
   set gpuSeq(v) { gpuSeq = v; },
   get lastBuildResolution() { return lastBuildResolution; },
-  set lastBuildResolution(v) { lastBuildResolution = v; },
-  get lastPorosityEstimate() { return lastPorosityEstimate; },
-  set lastPorosityEstimate(v) { lastPorosityEstimate = v; },
-  get lastMeshSolidFraction() { return lastMeshSolidFraction; },
-  set lastMeshSolidFraction(v) { lastMeshSolidFraction = v; },
-  get lastExactIso() { return lastExactIso; },
-  set lastExactIso(v) { lastExactIso = v; },
-  get lastBuildUsedExact() { return lastBuildUsedExact; },
-  set lastBuildUsedExact(v) { lastBuildUsedExact = v; },
   get lastAppliedGeometryKey() { return lastAppliedGeometryKey; },
-  set lastAppliedGeometryKey(v) { lastAppliedGeometryKey = v; },
-  get lastPhysicsMetrics() { return lastPhysicsMetrics; },
-  set lastPhysicsMetrics(v) { lastPhysicsMetrics = v; },
   get lastIsoUsed() { return lastIsoUsed; },
-  set lastIsoUsed(v) { lastIsoUsed = v; },
   get levelsetOverrideStateKey() { return levelsetOverrideStateKey; },
-  set levelsetOverrideStateKey(v) { levelsetOverrideStateKey = v; },
-  get nmWarned() { return nmWarned; },
-  set nmWarned(v) { nmWarned = v; },
+  // 【第三轮 T3】正式快照所需的帧操作：读当前帧登记 / 落屏 / 入缓存 / 从缓存恢复 / 审计结果登记
+  get appliedFrame() { return appliedFrame; },
+  presentFrame,
+  cacheFrame,
+  restoreCachedFrameAt,
+  noteAudit(sig: string, status: 'passed' | 'failed', tier: FrameTier, resolution: number) {
+    lastAudit = { sig, status, tier, resolution };
+    publishFrameStatus();
+  },
 });
 setMeshContGetter(() => meshCont);
 setFieldAvailableFn(fieldAvailable);
@@ -1276,22 +1359,46 @@ function bindGalleryCard(): void {
 bindGalleryCard();
 
 // ── C5 v9.0 外部 STL 保形容器（UI 摄入：文件 → SDF → buildParams 注入）──
-let meshCont: { ab: ArrayBuffer; sdfCache: Map<number, Float32Array>; blend: number; name: string; scale: number; tris: number; volumePhys: number } | null = null;
+let meshCont: {
+  ab: ArrayBuffer; sdfCache: Map<number, Float32Array>; blend: number; name: string;
+  /** mm/phys（computeMeshSDF.domain.scale = 最长轴半宽 / 0.95）；mm/wc = scale / π（wc = phys × π） */
+  scale: number; tris: number; volumePhys: number;
+  /** 原文件字节内容指纹——缓存键身份，区分同名同三角数的不同容器 */
+  hash: string;
+  /** 原文件坐标系下的容器中心（mm），仅追溯用：归一化已减去中心，不声称恢复绝对配准 */
+  center: [number, number, number];
+  /** 原文件坐标系下的三轴跨度（mm），仅披露用 */
+  extents: [number, number, number];
+} | null = null;
+/**
+ * 生效 wc→mm 因子的唯一读取口（外部容器自带尺度优先，见 units.resolveMmPerWc）。
+ * 导出、卡尺、包围盒标注、层切预览都必须经此，禁止再写 `meshCont ? meshCont.scale : effMm(s)`
+ *（那正是 20 mm 容器导出成 63 mm 的来源：wc × d 而不是 wc × d/π）。
+ */
+function currentMmPerWc(s: Readonly<AppState> = getState()): number {
+  return resolveMmPerWc(s.cellSize, s.specimenSizeMm, meshCont?.scale);
+}
+/** 与 currentMmPerWc 对应的 wc 域全宽（mm）：内建容器 = 试样总宽；外部容器 = 2d（容器最长轴占其中 0.95） */
+function domainWidthMm(s: Readonly<AppState> = getState()): number {
+  return 2 * Math.PI * currentMmPerWc(s);
+}
 /** B+ 专项（2026-09-13）：惰性档 SDF 一律走 Worker 异步预热——此前缓存 miss 在主线程
  * 同步 computeMeshSDF（分辨率切换/HD 升级触发新 R 档时 UI 冻结数秒，Release Notes
  * 「唯一算力边界」的残余半边）。同档并发共享一个 Promise；完成即 scheduleRebuild 重入。 */
 let meshSdfSeq = 0;
-const sdfEnsureJobs = new Map<number, Promise<void>>();
+const sdfEnsureJobs = new Map<number, { promise: Promise<void>; cancel: (reason: string) => void }>();
 function meshSdfStatus(): HTMLElement | null {
   return document.getElementById('meshcont-status');
 }
 function meshSdfEnsure(R: number): Promise<void> {
   const n = R + 1;
   if (!meshCont || meshCont.sdfCache.has(n)) return Promise.resolve();
-  let job = sdfEnsureJobs.get(n);
-  if (job) return job;
-  job = new Promise<void>((resolve, reject) => {
-    const ab = meshCont!.ab.slice(0); // 原始 buffer 不转移（后续档位仍可拷贝）
+  const running = sdfEnsureJobs.get(n);
+  if (running) return running.promise;
+  let cancel: (reason: string) => void = () => {};
+  const job = new Promise<void>((resolve, reject) => {
+    const cont = meshCont; // 容器身份：容器被更换/移除后，本任务的迟到结果一律作废（过期 SDF 不得写进新容器）
+    const ab = cont!.ab.slice(0); // 原始 buffer 不转移（后续档位仍可拷贝）
     const w = new Worker(new URL('./worker/meshcont-worker.ts', import.meta.url), { type: 'module' });
     const id = ++meshSdfSeq;
     const status = meshSdfStatus();
@@ -1313,9 +1420,15 @@ function meshSdfEnsure(R: number): Promise<void> {
       if (status) status.textContent = '✗ 容器 SDF R' + R + ' 档计算超时（进度停更 180s，已终止 Worker）';
       reject(new Error(`容器 SDF R${R} 档计算超时`));
     }, 180_000); };
+    cancel = (reason: string) => { clearTimeout(watchdog); w.terminate(); reject(Object.assign(new Error(reason), { silent: true })); };
     w.onmessage = (ev: MessageEvent) => {
       const d = ev.data as { ok?: boolean; id?: number; progress?: number; sdf?: Float32Array; domain?: { scale: number }; volumePhys?: number; error?: string };
       if (d.id !== id) return;
+      if (meshCont !== cont) {
+        // 过期 SDF：不写缓存、不改 scale/volumePhys、不动状态行
+        if (d.progress === undefined) { clearTimeout(watchdog); w.terminate(); reject(Object.assign(new Error('容器已更换：迟到的 SDF 结果作废'), { silent: true })); }
+        return;
+      }
       if (d.progress !== undefined) {
         feedWatchdog();
         if (status) {
@@ -1353,8 +1466,13 @@ function meshSdfEnsure(R: number): Promise<void> {
     };
     w.postMessage({ ab, n, id }, [ab]); // ab 是 slice 副本，可 transfer；meshCont.ab 保留
   });
-  sdfEnsureJobs.set(n, job);
+  sdfEnsureJobs.set(n, { promise: job, cancel: (reason: string) => cancel(reason) });
   return job;
+}
+/** 更换 / 移除容器时调用：终止在途 SDF 任务并清空登记，迟到结果不再写入新容器 */
+function meshSdfCancelAll(reason: string): void {
+  for (const j of sdfEnsureJobs.values()) j.cancel(reason);
+  sdfEnsureJobs.clear();
 }
 /**
  * SDF 降档重采样：【2026-10-03 S2 实测】每个新 R 档全量重算 O(采样×三角)——82k 三角
@@ -1399,21 +1517,23 @@ function meshSdfFor(R: number): Float32Array | null {
     // 缓存 miss（无更大档可降采样）：触发异步预热，完成后重入重建——绝不主线程同步算（冻结源）
     meshSdfEnsure(R)
       .then(() => scheduleRebuild(false))
-      .catch((e) => flashToast('失败：' + (e instanceof Error ? e.message : String(e))));
+      .catch((e) => { if (!(e instanceof Error && (e as Error & { silent?: boolean }).silent)) flashToast('失败：' + (e instanceof Error ? e.message : String(e))); });
     return null;
   }
   return sdf;
 }
-function meshContParams(R: number): { containerMeshSdf?: Float32Array; containerBlend?: number; containerVolumePhys?: number } {
+function meshContParams(R: number): { containerMeshSdf?: Float32Array; containerBlend?: number; containerVolumePhys?: number; containerMmPerPhys?: number } {
   if (!meshCont) return {};
   const sdf = meshSdfFor(R);
-  return sdf ? { containerMeshSdf: sdf, containerBlend: meshCont!.blend, containerVolumePhys: meshCont!.volumePhys } : {};
+  // containerMmPerPhys：容器原始尺度必须随 SDF 一起下发给构建（缺它 buildSurface fail-closed）
+  return sdf ? { containerMeshSdf: sdf, containerBlend: meshCont!.blend, containerVolumePhys: meshCont!.volumePhys, containerMmPerPhys: meshCont!.scale } : {};
 }
 function bindMeshContainer(): void {
   const fileInput = document.getElementById('meshcont-file') as HTMLInputElement | null;
   const status = document.getElementById('meshcont-status') as HTMLElement | null;
   const blendEl = document.getElementById('meshcont-blend') as HTMLInputElement | null;
   const blendVal = document.getElementById('meshcont-blend-value') as HTMLElement | null;
+  const removeBtn = document.getElementById('meshcont-remove') as HTMLButtonElement | null;
   if (!fileInput || !status || !blendEl || !blendVal) return;
   // 【SDF Worker 化】上传路径 HD 档预热移入 Worker（主线程曾同步 61s@12k 三角——大 STL 分钟级冻结）；
   // 成功后 Transferable 回传零拷贝入缓存并触发重建；非水密等 fail-closed 经 worker 协议结构化回传。
@@ -1423,6 +1543,7 @@ function bindMeshContainer(): void {
   let meshcontLoadSeq = 0;
   const load = (f: File): void => {
     const myLoad = ++meshcontLoadSeq;
+    meshContPending = true;
     const rd = new FileReader();
     rd.onload = () => {
       if (myLoad !== meshcontLoadSeq) return; // 已被更新的上传取代
@@ -1440,15 +1561,17 @@ function bindMeshContainer(): void {
       let upWatchdog = setTimeout(() => {
         if (myLoad !== meshcontLoadSeq) return;
         meshcontW?.terminate(); meshcontW = null;
+        meshContPending = false;
         status.textContent = '✗ ' + f.name + ' SDF 计算超时（进度停更 180s，已终止 Worker）';
       }, 180_000);
       const feedWatchdog = () => { clearTimeout(upWatchdog); upWatchdog = setTimeout(() => {
         if (myLoad !== meshcontLoadSeq) return;
         meshcontW?.terminate(); meshcontW = null;
+        meshContPending = false;
         status.textContent = '✗ ' + f.name + ' SDF 计算超时（进度停更 180s，已终止 Worker）';
       }, 180_000); };
       meshcontW.onmessage = (ev: MessageEvent) => {
-        const d = ev.data as { ok: boolean; id: number; progress?: number; sdf?: Float32Array; domain?: { scale: number }; check?: { tris: number }; volumePhys?: number; error?: string };
+        const d = ev.data as { ok: boolean; id: number; progress?: number; sdf?: Float32Array; domain?: { scale: number; cx: number; cy: number; cz: number; extentsMm?: [number, number, number] }; check?: { tris: number }; volumePhys?: number; hash?: string; error?: string };
         if (d.id !== myId) return;
         // B+ 协议 v2：进度消息不终结 Worker（最终消息无 progress 字段）
         if (d.progress !== undefined) {
@@ -1460,16 +1583,23 @@ function bindMeshContainer(): void {
         meshcontW?.terminate(); meshcontW = null;
         if (!d.ok || !d.sdf || !d.domain) {
           status.textContent = '✗ ' + (d.error ?? 'SDF 计算失败');
+          meshContPending = false;
           return;
         }
-        meshCont = { ab, sdfCache: new Map([[R0 + 1, d.sdf]]), blend: meshCont?.blend ?? 0, name: f.name, scale: d.domain.scale, tris: d.check?.tris ?? 0, volumePhys: d.volumePhys ?? NaN };
-        status.textContent = '✓ ' + f.name + '（' + (d.check?.tris ?? 0).toLocaleString() + ' 三角，归一化域' + (d.domain.scale * 2).toFixed(1) + 'mm 全宽）已启用 —— 重建中';
+        meshSdfCancelAll('容器已更换'); // 旧容器的在途 SDF 任务作废
+        meshCont = { ab, sdfCache: new Map([[R0 + 1, d.sdf]]), blend: meshCont?.blend ?? 0, name: f.name, scale: d.domain.scale, tris: d.check?.tris ?? 0, volumePhys: d.volumePhys ?? NaN, hash: d.hash ?? '', center: [d.domain.cx ?? 0, d.domain.cy ?? 0, d.domain.cz ?? 0], extents: d.domain.extentsMm ?? [d.domain.scale * 1.9, d.domain.scale * 1.9, d.domain.scale * 1.9] };
+        const volMm3 = meshCont.volumePhys * Math.pow(meshCont.scale, 3);
+        // 尺寸以原文件毫米为准（三轴跨度 = AABB 外形尺寸），不是计算域全宽 2d
+        status.textContent = '✓ ' + f.name + '（' + (d.check?.tris ?? 0).toLocaleString() + ' 三角，外形 ' + meshCont.extents.map((v) => v.toFixed(2)).join(' × ') + ' mm，容器体积 ' + (Number.isFinite(volMm3) ? volMm3.toFixed(1) : '无效') + ' mm³，尺寸以原文件毫米为准）已启用 —— 重建中';
+        meshContPending = false;
+        if (removeBtn) removeBtn.hidden = false;
         if (getState().endplateMm > 0) { setState({ endplateMm: 0 }); flashToast('STL 容器与端板互斥：端板已禁用'); }
         scheduleRebuild(false);
       };
       meshcontW.onerror = (e) => {
         clearTimeout(upWatchdog);
         meshcontW?.terminate(); meshcontW = null;
+        meshContPending = false;
         status.textContent = '✗ Worker 失败：' + (e.message ?? '未知');
       };
       const abForW = ab.slice(0); // 单一副本：消息体与 transfer 列表必须同对象（曾用两次 slice 生成不同副本——transfer 失效且多拷贝）
@@ -1485,6 +1615,22 @@ function bindMeshContainer(): void {
     meshCont.blend = Number(blendEl.value);
     blendVal.textContent = meshCont.blend.toFixed(2);
     scheduleRebuild(false);
+  });
+  // 【2026-12-20 第三轮】移除容器：此前唯一清除点是「导入设计」的替换语义，用户无法主动回到普通尺寸规则。
+  // 移除后外部容器不再继承任何显式总宽——尺寸回到「周期数 / 显式总宽」规则（与加载前完全一致）。
+  removeBtn?.addEventListener("click", () => {
+    if (!meshCont) return;
+    meshcontLoadSeq++; // 作废在途上传
+    meshContPending = false;
+    meshcontW?.terminate(); meshcontW = null;
+    meshSdfCancelAll('容器已移除');
+    meshCont = null;
+    status.style.display = 'block';
+    status.textContent = '已移除外部容器：尺寸回到「周期数 / 显式总宽」规则';
+    removeBtn.hidden = true;
+    blendEl.value = '0'; blendVal.textContent = '0.00';
+    scheduleRebuild(false);
+    scheduleHdUpgrade();
   });
 }
 bindMeshContainer();
@@ -1560,7 +1706,8 @@ function bindSlicePreview(): void {
           targetPorosity: s.porosity / 100, iso: 0, customFormula: s.type === 'custom' ? s.customFormula : '',
           containerSdf: useMesh ? (meshSdfFor(R) ?? undefined) : undefined,
         }, R);
-        const res = directSlice(vox, 120, s.cellSize, {
+        // wc 域全宽 → mm：外部容器 = 2d（容器最长轴 1.9d），内建容器 = 试样总宽（此前恒传 periods，显式总宽下层切 mm 口径失真）
+        const res = directSlice(vox, 120, domainWidthMm(s), {
           containerShape: useMesh ? 'mesh' : s.containerShape,
           containerSdf: useMesh ? (meshSdfFor(R) ?? undefined) : undefined,
         });
@@ -1715,6 +1862,7 @@ function bindRadialGradCard(): void {
         if (hdUpgradeTimer) { clearTimeout(hdUpgradeTimer); hdUpgradeTimer = null; }
         bridge.invalidate();
         activeBuild = null;
+        appliedFrame = null;
         buildGeneration++;
         const res = runRadialGradPipeline(Number(kS.value), Number(taS.value), Number(tbS.value), s.cellSize, 48);
         // 预览视觉归一：MT 归一域 ±1 → 主视图 wc 域 ±π 尺度（导出走独立管线，不受影响）
@@ -1803,6 +1951,7 @@ function bindRegionCard(): void {
         if (hdUpgradeTimer) { clearTimeout(hdUpgradeTimer); hdUpgradeTimer = null; }
         bridge.invalidate();
         activeBuild = null;
+        appliedFrame = null;
         buildGeneration++;
         const res = buildRegionMesh(s.type, innerSel.value as Parameters<typeof buildRegionMesh>[1], Number(rS.value), Number(bS.value), s.cellSize, 48);
         const scaled = res.positions.map((v) => v * Math.PI) as Float32Array;
@@ -2235,6 +2384,12 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     if (out) { out.style.display = 'block'; out.textContent = '水平集演化需 solid_network + 内置曲面类型（custom/lidinoid/splitp/混合/壳模式不支持的语义源限制）'; }
     return;
   }
+  // 【第三轮 T4】初始 Φ 取立方域周期场（container: 'cube'），不含外部容器裁剪：外部容器下拒绝演化与应用——
+  // 否则「应用演化结果」会把未裁剪的立方域派生几何登记成容器设计的画面帧（容器上传后旧 phi 因状态键含容器指纹而失效）
+  if (meshCont) {
+    if (out) { out.style.display = 'block'; out.textContent = '外部 STL 容器暂不支持水平集演化（初始场为未裁剪的立方域周期场）——请先移除容器'; }
+    return;
+  }
   lsRunning = true;
   const ac = new AbortController();
   lsAbort = ac;
@@ -2325,6 +2480,7 @@ document.getElementById('btn-ls-apply')?.addEventListener('click', async () => {
     }
     bridge.invalidate();
     activeBuild = null;
+    appliedFrame = null;
     buildGeneration++;
     gpuSeq++;
     const { phiToVField } = await loadLevelSet();
@@ -2348,37 +2504,23 @@ document.getElementById('btn-ls-apply')?.addEventListener('click', async () => {
       || !Number.isFinite(res.triCount) || res.triCount <= 0) {
       throw new Error('水平集结果为空网格');
     }
-    // 先更新派生网格的完整元数据，再挂载几何；applyGeometry() 会立即刷新统计面板。
-    lastPorosityEstimate = res.porosityEstimate;
-    lastMeshSolidFraction = res.meshSolidFraction ?? null;
-    lastIsoUsed = res.isoUsed;
-    lastBuildResolution = lsR;
-    lastAppliedGeometryKey = buildRequestKey(s, lsR);
-    levelsetOverrideStateKey = geometryStateKey(s);
-    if (res.surfaceArea != null && res.envelopeVolume != null) {
-      lastPhysicsMetrics = computePhysicsMetrics(
-        s.type,
-        res.porosityEstimate,
-        res.surfaceArea,
-        res.envelopeVolume,
-        s.material,
-        s.structureMode,
-      );
-    } else {
-      lastPhysicsMetrics = null;
-    }
+    // 派生几何按最低档登记：下一次常规重建的任何结果都可以接管它。
     // 该结果来自离散 phi，而不是当前隐函数；清除可能属于旧网格的异步分析，
-    // 并在面板中明确标记不可用，避免把旧迂曲度/刚度误报为优化后结果。
+    // 并在面板中明确标记不可用，避免把旧迂曲度/刚度误报为优化后结果（故不调度微物理刷新）。
     if (microTimer) {
       clearTimeout(microTimer);
       microTimer = null;
     }
     lastMicroTort = '水平集派生结果暂不支持';
     lastMicroStiff = '—';
-    applyGeometry(res.positions!, res.normals!, res.indices!, res.vertCount, res.triCount);
-    updateFormulaDisplay(s.type, s.weights, res.isoUsed ?? 0);
-    updateTips(s.type, s.porosity, s.thickness, res.porosityEstimate ?? null);
-    if (s.slice < 100) schedulePercolation(80);
+    presentFrame({
+      designSig: geometryStateKey(s), requestKey: buildRequestKey(s, lsR), resolution: lsR, tier: 'preview',
+      iso: res.isoUsed, isoSource: 'none', correction: null, meshClosed: res.meshClosed ?? null,
+      porosityEstimate: res.porosityEstimate, meshSolidFraction: res.meshSolidFraction ?? null,
+      vertCount: res.vertCount, triCount: res.triCount, mmPerWc: res.mmPerWc ?? currentMmPerWc(s),
+      surfaceArea: res.surfaceArea ?? null, envelopeVolume: res.envelopeVolume ?? null, nmEdgeCount: res.nmEdgeCount ?? null,
+    }, { positions: res.positions!, normals: res.normals!, indices: res.indices! }, { microPhysics: false });
+    levelsetOverrideStateKey = geometryStateKey(s);
     flashToast(`已应用 ${lsAccumSteps} 步演化结果（${res.vertCount} 顶点）`);
   } catch (err) {
     flashToast('应用失败：' + (err instanceof Error ? err.message : String(err)));
@@ -2400,133 +2542,137 @@ interface RebuildOutcome {
 }
 
 /** 重建；默认保持原有 fire-and-forget 行为，参数扫描可请求可等待结果。 */
-function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
-  const s = getState();
-  // 三级 LOD：preview 低分辨率 → 中等过渡 → 全高清
-  let R: number;
-  if (preview) {
-    R = 28;  // Level 1: 极低分辨率，拖动时丝滑跟手
-  } else if (isFirstBuild) {
-    R = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);  // Level 3: 首屏直接高清
-  } else {
-    R = l2Resolution(s.type, s.structureMode, s.gradientDir, s.cellSize);  // Level 2: 中等分辨率
-    // 【2026-10-03 升档单 job】l2 档大于已缓存最大档（升档态）时 l2 让位 HD：否则
-    // rebuild(l2) 与 scheduleHdUpgrade(HD) 双 Worker 全量并行互拖（5120 三角实测
-    // R69/R89 交错抢核）。HD 就绪后 l2 由降采样瞬时供给，不损失任何档位。
-    if (meshCont) {
-      let maxTier = 0;
-      for (const k of meshCont.sdfCache.keys()) if (k > maxTier) maxTier = k;
-      if (R + 1 > maxTier) R = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
-    }
-  }
+/** 同设计画面上已有更高档帧时，低档结果不得覆盖（新设计的首帧不受限） */
+function lowerTierBlocked(s: Readonly<AppState>, tier: FrameTier): boolean {
+  return appliedFrame !== null
+    && appliedFrame.designSig === geometryStateKey(s)
+    && frameTierRank(tier) < frameTierRank(appliedFrame.tier);
+}
 
-  // 缓存检查
+/** 取缓存里与当前请求版本一致的帧（实际 R / iso / mm 尺度逐项核对）；过期即删除，不改 LRU 序 */
+function validCachedFrame(s: Readonly<AppState>, R: number): GeoCacheEntry | undefined {
   const key = cacheKey(s, R) + meshContTag();
-  const cached = geoCache.get(key);
-  if (cached) {
-    // A cache hit can happen while an older GPU precompute/Worker request is
-    // still in flight (for example when the user returns to a prior slider
-    // value). Invalidate that request before applying the cached frame so its
-    // late response cannot settle a sweep or leave `activeBuild` stale.
-    bridge.invalidate();
-    activeBuild = null;
-    buildGeneration++;
-    gpuSeq++;
-    // 缓存命中：瞬间恢复（注意：此路径不派发 worker 结果——调用方若在等待结果需以此返回值区分）
-    // 颜色不入缓存：由 applyGeometry 内部按当前着色状态现场补算
-    // 命中后移动到队尾，避免“LRU”退化成 FIFO。
-    geoCacheTouch(key);
-    // Restore all result metadata together with the canonical arrays. Without
-    // this, a material-only change (which intentionally reuses geometry) keeps
-    // the previous material's modulus/yield values and stale micro-physics.
-    lastPorosityEstimate = cached.porosityEstimate;
-    lastMeshSolidFraction = cached.meshSolidFraction;
-    lastIsoUsed = cached.isoUsed;
-    lastBuildResolution = R;
-    if (cached.surfaceArea != null && cached.envelopeVolume != null) {
-      lastPhysicsMetrics = computePhysicsMetrics(
-        s.type,
-        cached.porosityEstimate,
-        cached.surfaceArea,
-        cached.envelopeVolume,
-        s.material,
-        s.structureMode,
-      );
-    } else {
-      lastPhysicsMetrics = null;
-    }
-    lastAppliedGeometryKey = buildRequestKey(s, R);
-    levelsetOverrideStateKey = null;
-    applyGeometry(cached.positions, cached.normals, cached.indices, cached.vertCount, cached.faceCount);
-    if (s.slice < 100) schedulePercolation(80);
-    scheduleMicroPhysics(250);
-    updateFormulaDisplay(s.type, s.weights, cached.isoUsed);
-    updateTips(s.type, s.porosity, s.thickness, cached.porosityEstimate);
-    if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
-    runPendingNLExport();
-    return { fromCache: true };
+  const e = geoCache.get(key);
+  if (!e) return undefined;
+  if (!cachedFrameValid(e, R, currentMmPerWc(s))) {
+    geoCache.delete(key);
+    return undefined;
   }
+  return e;
+}
 
-  // B+ 专项：mesh 容器 SDF 该 R 档未就绪时，meshSdfFor 内部先尝试降采样（有更大缓存档
-  // 即时供给）并触发异步预热——绝不主线程同步算 SDF（冻结源），也绝不无 SDF 降级 cube
-  // 裁剪重建（红队 A C-3 竞态先例：屏幕保形/静默 cube 是 CRITICAL 形态）。
-  // 【2026-10-03 修】降采样命中则本轮继续正常重建：原实现无条件 return 把降采样结果
-  // 丢弃——升档拖动期间 preview/l2/HD 全部 no-op，屏幕定格旧帧直至全量就绪
-  // （5120 三角实测 167s 零视觉反馈）。仅真无档（如上传中）才跳过，预热完成后重入。
-  if (meshCont && !meshCont.sdfCache.has(R + 1)) {
-    if (!meshSdfFor(R)) return { fromCache: false };
+/** 缓存条目 → 画面帧登记 */
+function frameFromEntry(s: Readonly<AppState>, e: GeoCacheEntry): AppliedFrame {
+  return {
+    designSig: geometryStateKey(s), requestKey: buildRequestKey(s, e.resolution), resolution: e.resolution,
+    tier: e.tier, iso: e.isoUsed, isoSource: e.isoSource, correction: e.correction ?? null, meshClosed: e.meshClosed ?? null,
+    porosityEstimate: e.porosityEstimate, meshSolidFraction: e.meshSolidFraction, vertCount: e.vertCount, triCount: e.faceCount,
+    mmPerWc: e.mmPerWc, surfaceArea: e.surfaceArea ?? null, envelopeVolume: e.envelopeVolume ?? null, nmEdgeCount: null,
+  };
+}
+
+/**
+ * 【2026-12-20 第三轮 T3】把一帧落到画面：读数状态、来源登记、统计面板、状态区一次写齐。
+ * Worker 结果 / 缓存恢复 / 水平集 / 导出级同步重建共用——界面读数与导出快照都读 appliedFrame 这一份登记，
+ * 不再由各路径分别改写散落的全局变量。
+ */
+function presentFrame(rec: AppliedFrame, geo: FrameGeometry, opts: { microPhysics?: boolean } = {}): void {
+  const s = getState();
+  lastPorosityEstimate = rec.porosityEstimate;
+  lastMeshSolidFraction = rec.meshSolidFraction;
+  lastIsoUsed = rec.iso;
+  lastBuildResolution = rec.resolution;
+  if (rec.surfaceArea != null && rec.envelopeVolume != null) {
+    lastPhysicsMetrics = computePhysicsMetrics(
+      s.type,
+      rec.porosityEstimate,
+      rec.surfaceArea,
+      rec.envelopeVolume,
+      s.material,
+      s.structureMode,
+    );
+  } else {
+    lastPhysicsMetrics = null;
   }
-
-  // A2 exact 求解器（与 CLI 默认同源）：纯 solid_network + 无修饰时用解析 iso*，
-  // 避免 UI 导出与 CLI mesh 同参数 iso 不一致。shell/hybrid/neural/… 仍走体素二分。
-  const exactCapable =
-    s.structureMode === 'solid_network'
-    && !s.isoGrad.enabled
-    && !s.hybrid.enabled
-    && !s.neural.enabled
-    && !s.hierarchical.enabled
-    && (s.stress?.preset === undefined || s.stress.preset === 'none')
-    && s.type !== 'custom'
-    && !meshCont;
-  // 批十一 P1：iso/目标孔隙率/渐变 spec 三元组单源（resolveBuildTrio）——此前 HD 升档
-  // 与导出级重建经 resolveExportPorosity 二分回退丢 isoGrad（渐变帧/导出变均匀几何）。
-  // 渐变口径=主重建原语（iso=baseIso+二分关闭+makeZGrad 场内偏置），非渐变路径三元组
-  // 恒等于 resolveExportPorosity（字节级不变）。
-  const buildTrio = resolveBuildTrio(s);
-  let isoOut = buildTrio.iso;
-  let targetPorosity: number | undefined = buildTrio.targetPorosity;
-  pendingExactFix = null;
-  lastBuildUsedExact = false;
-  if (exactCapable && !preview) {
-    lastBuildUsedExact = true;
-    try {
-      const fExact = getTpmsFunction(s.type, s.customFormula || undefined);
-      // 仅当状态指纹未变时才消费割线 iso——用户改参后残留的 forceExactIso 必须作废
-      const wantKey = buildRequestKey(s, R);
-      if (forceExactIso && forceExactIso.stateKey === wantKey) {
-        isoOut = forceExactIso.iso;
-        forceExactIso = null;
-        targetPorosity = undefined;
-      } else {
-        forceExactIso = null;
-        const { iso: isoStar, slope, band } = solveIsoAnalytic(fExact as (x: number, y: number, z: number, w: number[] | readonly number[]) => number, s.porosity / 100, s.weights, undefined, `ui:${s.type}:${s.customFormula || ''}`);
-        isoOut = isoStar;
-        targetPorosity = undefined;
-        // stateSig 供结果处理器校验：in-flight 响应到达时用户已改参则弃用旧 fix
-        //（复审 L-3：与 forceExactIso 的 stateKey 防护对称）
-        pendingExactFix = { target: s.porosity / 100, slope, iso: isoStar, band, stateSig: geometryStateKey(s) };
-      }
-    } catch {
-      // 解析求根失败回退体素二分（保持可构建）
+  lastAppliedGeometryKey = rec.requestKey;
+  levelsetOverrideStateKey = null;
+  appliedFrame = rec;
+  // 红队 V-3a：混叠公式（如 sin(x*40)…）的非流形边占比可达 7%——采样定理警示
+  if (rec.nmEdgeCount != null && rec.triCount > 0) {
+    const nmRatio = rec.nmEdgeCount / (rec.triCount * 3);
+    if (nmRatio > 0.02 && !nmWarned) {
+      nmWarned = true;
+      flashToast('提示：公式变化太快，超出网格采样能力，导出质量会下降。建议降低公式里的频率（如 x*40 改成 x*20），或提高分辨率');
+    } else if (nmRatio <= 0.02) {
+      nmWarned = false;
     }
   }
+  applyGeometry(geo.positions, geo.normals, geo.indices, rec.vertCount, rec.triCount, geo.colors ?? null);
+  if (s.slice < 100) schedulePercolation(80);   // 重建完成后刷新连通性预检
+  if (opts.microPhysics !== false) scheduleMicroPhysics(250);   // 三向迂曲度 + 各向异性刚度（重建后自动刷新）
+  updateFormulaDisplay(s.type, s.weights, rec.iso);
+  updateTips(s.type, s.porosity, s.thickness, rec.porosityEstimate);
+  publishFrameStatus();
+}
 
+/** 缓存定案帧：只存不再有待派发校正的帧（条目自带实际 R / 档位 / iso 来源 / 校正状态 / 闭合性 / 尺度） */
+function cacheFrame(rec: AppliedFrame, geo: FrameGeometry): void {
+  const s = getState();
+  geoCacheSet(cacheKey(s, rec.resolution) + meshContTag(), {
+    positions: geo.positions,
+    normals: geo.normals,
+    indices: geo.indices,
+    vertCount: rec.vertCount,
+    faceCount: rec.triCount,
+    porosityEstimate: rec.porosityEstimate,
+    meshSolidFraction: rec.meshSolidFraction,
+    meshClosed: rec.meshClosed ?? undefined,
+    isoUsed: rec.iso,
+    surfaceArea: rec.surfaceArea ?? undefined,
+    envelopeVolume: rec.envelopeVolume ?? undefined,
+    mmPerWc: rec.mmPerWc ?? currentMmPerWc(s),
+    resolution: rec.resolution,
+    tier: rec.tier,
+    isoSource: rec.isoSource,
+    correction: rec.correction,
+  });
+}
+
+/** 恢复缓存里该档的定案帧到画面（导出路径用）：命中返回 true 并落屏 */
+function restoreCachedFrameAt(s: Readonly<AppState>, R: number): boolean {
+  const e = validCachedFrame(s, R);
+  if (!e) return false;
+  // 缓存命中：使在飞的 Worker / GPU 请求失效，其迟到结果不得覆盖恢复的帧
+  bridge.invalidate();
+  activeBuild = null;
+  buildGeneration++;
+  gpuSeq++;
+  geoCacheTouch(cacheKey(s, R) + meshContTag());
+  presentFrame(frameFromEntry(s, e), e);
+  return true;
+}
+
+/**
+ * 构建请求参数 + 请求绑定（预览 / 主重建 L2 / 首屏与升档 HD 共用同一套规则）。
+ * A2 exact 求解器（与 CLI 默认同源）：完整重建且 exact 适用（纯 solid_network + 无修饰 + 无外部容器）时
+ * 用解析 iso* 并登记待校正参数（斜率 / 钳制域来自求根器）；其余走 resolveBuildTrio（渐变 / 体素二分 /
+ * 混合 / 外部容器……），isoSource = 'none'，不进入割线校正——梯度、混合、外部容器不得误走精确分支。
+ */
+function buildRequestFor(
+  s: Readonly<AppState>,
+  R: number,
+  tier: FrameTier,
+  preview: boolean,
+): { params: BuildParams; bind: Pick<BuildBinding, 'tier' | 'isoSource' | 'attempt' | 'fix'> } {
+  // iso 口径单源（resolveTierIso）：与主线程同步导出路径同一规则
+  const trio = resolveTierIso(s, !!meshCont, !preview);
+  const bind: Pick<BuildBinding, 'tier' | 'isoSource' | 'attempt' | 'fix'> = { tier, isoSource: trio.isoSource, attempt: 0, fix: trio.fix };
   const params: BuildParams = {
     type: s.type,
-    iso: isoOut,
+    iso: trio.iso,
     periods: s.cellSize,
     resolution: R,
-    targetPorosity: targetPorosity as number,
+    targetPorosity: trio.targetPorosity as number,
     weights: s.weights,
     structureMode: s.structureMode,
     containerShape: s.containerShape,
@@ -2544,11 +2690,85 @@ function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
     // C1 渐变等值场（批十一：spec 由 resolveBuildTrio 单源供给，与 HD/导出重建同口径）：
     // 开启时 targetPorosity 二分必须停用（surface-nets 互斥守卫），
     // iso 采用 baseIso 基准 + z 向三平台偏移（底 hard / 基准 0 / 顶 soft）。
-    isoGrad: buildTrio.isoGrad,
+    isoGrad: trio.isoGrad,
     ...(meshCont ? meshContParams(R) : {}),
   };
+  return { params, bind };
+}
 
-  const completion = dispatchFullBuild(params, buildRequestKey(s, R), waitForResult);
+/** 重建；默认保持原有 fire-and-forget 行为，参数扫描可请求可等待结果。 */
+function rebuild(preview: boolean, waitForResult = false): RebuildOutcome {
+  const s = getState();
+  // 三级 LOD：preview 低分辨率 → 中等过渡 → 全高清
+  const hdR = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
+  let R: number;
+  let tier: FrameTier;
+  // 【2026-12-20 第三轮 T2】该设计的高清定案帧已在缓存（版本逐项核对）：直接恢复，不再先落 L2 再升档
+  const hdCached = preview ? undefined : validCachedFrame(s, hdR);
+  if (preview) {
+    R = 28;  // Level 1: 极低分辨率，拖动时丝滑跟手
+    tier = 'preview';
+  } else if (isFirstBuild) {
+    R = hdR;  // Level 3: 首屏直接高清
+    tier = 'hd';
+  } else if (hdCached) {
+    R = hdR;  // Level 3: 回访命中高清缓存
+    tier = 'hd';
+  } else if (appliedFrame?.designSig === geometryStateKey(s) && frameTierRank(appliedFrame.tier) >= frameTierRank('hd')) {
+    // 【第三轮 T2】同设计画面上已是高清或更高档帧（校正被抢占后重入、缓存被淘汰、仅改材料 / 着色）：
+    // 原档重建，不降回 L2
+    R = hdR;
+    tier = 'hd';
+  } else {
+    R = l2Resolution(s.type, s.structureMode, s.gradientDir, s.cellSize);  // Level 2: 中等分辨率
+    tier = 'l2';
+    // 【2026-10-03 升档单 job】l2 档大于已缓存最大档（升档态）时 l2 让位 HD：否则
+    // rebuild(l2) 与 scheduleHdUpgrade(HD) 双 Worker 全量并行互拖（5120 三角实测
+    // R69/R89 交错抢核）。HD 就绪后 l2 由降采样瞬时供给，不损失任何档位。
+    if (meshCont) {
+      let maxTier = 0;
+      for (const k of meshCont.sdfCache.keys()) if (k > maxTier) maxTier = k;
+      if (R + 1 > maxTier) {
+        R = hdR;
+        tier = 'hd';
+      }
+    }
+  }
+
+  // 缓存检查
+  const cached = hdCached ?? validCachedFrame(s, R);
+  if (cached) {
+    // 同设计画面上已有更高档帧：不降档覆盖，也不打断在飞请求
+    if (lowerTierBlocked(s, cached.tier)) { publishFrameStatus(); return { fromCache: true }; }
+    // A cache hit can happen while an older GPU precompute/Worker request is
+    // still in flight (for example when the user returns to a prior slider
+    // value). Invalidate that request before applying the cached frame so its
+    // late response cannot settle a sweep or leave `activeBuild` stale.
+    bridge.invalidate();
+    activeBuild = null;
+    buildGeneration++;
+    gpuSeq++;
+    // 缓存命中：瞬间恢复（注意：此路径不派发 worker 结果——调用方若在等待结果需以此返回值区分）
+    // 命中后移动到队尾，避免“LRU”退化成 FIFO。
+    geoCacheTouch(cacheKey(s, cached.resolution) + meshContTag());
+    presentFrame(frameFromEntry(s, cached), cached);
+    if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
+    runPendingNLExport();
+    return { fromCache: true };
+  }
+
+  // B+ 专项：mesh 容器 SDF 该 R 档未就绪时，meshSdfFor 内部先尝试降采样（有更大缓存档
+  // 即时供给）并触发异步预热——绝不主线程同步算 SDF（冻结源），也绝不无 SDF 降级 cube
+  // 裁剪重建（红队 A C-3 竞态先例：屏幕保形/静默 cube 是 CRITICAL 形态）。
+  // 【2026-10-03 修】降采样命中则本轮继续正常重建：原实现无条件 return 把降采样结果
+  // 丢弃——升档拖动期间 preview/l2/HD 全部 no-op，屏幕定格旧帧直至全量就绪
+  // （5120 三角实测 167s 零视觉反馈）。仅真无档（如上传中）才跳过，预热完成后重入。
+  if (meshCont && !meshCont.sdfCache.has(R + 1)) {
+    if (!meshSdfFor(R)) return { fromCache: false };
+  }
+
+  const { params, bind } = buildRequestFor(s, R, tier, preview);
+  const completion = dispatchFullBuild(params, buildRequestKey(s, R), bind, waitForResult);
   if (s.hierarchical.enabled) scheduleHierarchicalStats();
   return { fromCache: false, completion };
 }
@@ -2574,7 +2794,13 @@ function scheduleRebuild(preview: boolean, skipHistory = false): void {
       if (sb?.open) refreshSimBench();
     }
     rebuild(preview);
+    publishFrameStatus();
   }, preview ? 16 : 150);
+  // 【2026-12-20 第三轮 T2】完整重建一律收敛到高清终态：此前只有部分控件（孔隙率 / 周期数 / 总宽……）的
+  // change 处理器另调 scheduleHdUpgrade，类型 / 预设 / 混合 / 撤销重做 / NL 改参等路径停在 L2——
+  // 同一设计的界面终态随操作入口不同而不同。
+  if (!preview) scheduleHdUpgrade();
+  publishFrameStatus();
 }
 
 /** 松手后先渲染中等分辨率，再自动升级到全高清 */
@@ -2584,43 +2810,36 @@ function scheduleHdUpgrade(): void {
     hdUpgradeTimer = null;
     const s = getState();
     const fullR = hdResolution(s.type, s.structureMode, s.gradientDir, s.cellSize);
+    const designSig = geometryStateKey(s);
+    // 【第三轮 T2】同设计的高清请求已在飞：等它完成（不打断进行中的割线校正）
+    if (activeBuild && activeBuild.resolution === fullR && activeBuild.tier === 'hd'
+        && activeBuild.designSig === designSig && activeBuild.generation === buildGeneration) { publishFrameStatus(); return; }
+    // 【2026-12-20 第三轮 T2】高清定案帧已在缓存（实际 R / iso / 尺度 / 校正状态逐项核对）：优先复用、不重算。
+    // 画面已是该帧（同请求指纹）则无事可做。
+    const cached = validCachedFrame(s, fullR);
+    if (cached) {
+      if (activeBuild === null && lastAppliedGeometryKey === buildRequestKey(s, fullR)) { publishFrameStatus(); return; }
+      if (lowerTierBlocked(s, cached.tier)) { publishFrameStatus(); return; }
+      bridge.invalidate();
+      activeBuild = null;
+      buildGeneration++;
+      gpuSeq++;
+      geoCacheTouch(cacheKey(s, fullR) + meshContTag());
+      presentFrame(frameFromEntry(s, cached), cached);
+      return;
+    }
     // B+ 专项：HD 档 SDF 未就绪时本轮跳过（异步预热完成后 scheduleRebuild 会再到此）
     if (meshCont && !meshCont.sdfCache.has(fullR + 1)) {
       meshSdfFor(fullR);
+      publishFrameStatus();
       return;
     }
-    // 【2026-10-02 审查 M3】与主重建/导出同一 exact 口径（resolveExportPorosity）：
-    // 此前走 baseIso+legacy 体素二分，HD 帧 iso 与 l2 exact 帧口径漂移，且其 isoUsed
-    // 会被 worker 结果处理器登记为 lastExactIso（lastBuildUsedExact 未重置）。
-    // 【批十一 P1】iso/targetPorosity/isoGrad 三元组改 resolveBuildTrio 单源——此前经
-    // resolveExportPorosity 二分回退丢 isoGrad（渐变设计 HD 帧变均匀几何）。
-    const buildTrio = resolveBuildTrio(s);
-    lastBuildUsedExact = buildTrio.targetPorosity === undefined && !s.isoGrad.enabled;
-    const params: BuildParams = {
-      type: s.type,
-      iso: buildTrio.iso,
-      periods: s.cellSize,
-      resolution: fullR,
-      targetPorosity: buildTrio.targetPorosity as number,
-      weights: s.weights,
-      structureMode: s.structureMode,
-      containerShape: s.containerShape,
-      thickness: s.thickness,
-      gradientDir: s.gradientDir,
-      hybrid: s.hybrid,
-      mmPerWc: effMm(s),
-      customFormula: s.customFormula,
-      preview: false,
-      coloring: effectiveColoring(s),
-      endplateMm: meshCont ? 0 : s.endplateMm,
-      stress: s.stress,
-      hierarchical: s.hierarchical,
-      neural: s.neural,
-      isoGrad: buildTrio.isoGrad,
-      ...(meshCont ? meshContParams(fullR) : {}),
-    };
-    dispatchFullBuild(params, buildRequestKey(s, fullR));
+    // 【2026-10-02 审查 M3】与主重建/导出同一 exact 口径；【批十一 P1】iso/targetPorosity/isoGrad 三元组
+    // 由 resolveBuildTrio 单源供给——均经 buildRequestFor。
+    const { params, bind } = buildRequestFor(s, fullR, 'hd', false);
+    dispatchFullBuild(params, buildRequestKey(s, fullR), bind);
     if (s.hierarchical.enabled) scheduleHierarchicalStats();
+    publishFrameStatus();
   }, 350);
 }
 
@@ -2739,11 +2958,11 @@ function applyGeometry(
 
   // 测量工具同步
   if (bboxAnnotation && baseGeo) {
-    bboxAnnotation.update(baseGeo, effWidthMm(getState()));
+    bboxAnnotation.update(baseGeo, domainWidthMm(getState()));
   }
   if (caliperTool) {
     caliperTool.dispose();
-    caliperTool = meshFill ? new CaliperTool(ctx.renderer, ctx.camera, ctx.scene, meshFill, getState().cellSize) : null;
+    caliperTool = meshFill ? new CaliperTool(ctx.renderer, ctx.camera, ctx.scene, meshFill, currentMmPerWc()) : null;
     if (caliperTool) {
       const btn = document.getElementById('btn-caliper');
       if (btn) btn.classList.add('on');
@@ -2781,6 +3000,24 @@ function applyGeometry(
   requestRender(); // 按需渲染：几何更新后重绘
 }
 
+/**
+ * 精确校正请求：回原设计、原 R、原档位（生成序号更新，尝试次数 +1；只做一步，不重试）。
+ * 仅把 iso 换成割线步后原样重发原请求参数；基准候选随请求携带，返回时比较保留更好者。
+ */
+function dispatchSecant(active: BuildBinding, base: NonNullable<BuildBinding['base']>, iso: number): void {
+  dispatchFullBuild(
+    { ...active.params, iso },
+    buildRequestKey(getState(), active.resolution),
+    {
+      tier: active.tier,
+      isoSource: 'secant',
+      attempt: active.attempt + 1,
+      fix: active.fix,
+      base,
+    },
+  );
+}
+
 // ── Worker 回调 ─────────────────────────────────────────────
 function onWorkerResult(res: WorkerResponse): void {
   if (res.type !== 'result') return;
@@ -2788,10 +3025,14 @@ function onWorkerResult(res: WorkerResponse): void {
   const current = getState();
   // WorkerBridge 会丢弃旧 id，但状态可能已在防抖窗口内变化、尚未发出
   // 新请求。再次校验世代和参数指纹，阻止旧几何/旧顶点色覆盖新状态。
+  // 【2026-12-20 第三轮 T2】请求绑定逐字段核对：响应的实际 R 与设计标识必须等于派发时登记值——
+  // 改参、换容器、撤销重做、导入、导出抢占后到达的旧响应在此作废，不改写网格 / 指标 / 校正 / 缓存。
   if (!active
     || res.id !== active.id
     || active.generation !== buildGeneration
-    || buildRequestKey(current, res.resolution) !== active.requestKey) {
+    || buildRequestKey(current, res.resolution) !== active.requestKey
+    || res.resolution !== active.resolution
+    || active.designSig !== geometryStateKey(current)) {
     return;
   }
   if (!res.positions || !res.normals || !res.indices
@@ -2801,109 +3042,83 @@ function onWorkerResult(res: WorkerResponse): void {
     return;
   }
   activeBuild = null;
-  lastAppliedGeometryKey = buildRequestKey(current, res.resolution);
-  levelsetOverrideStateKey = null;
-  if (import.meta.env?.DEV) {
-    console.debug('[Main] Worker result:', {
-      vertCount: res.vertCount,
-      triCount: res.triCount,
-      porosityEstimate: res.porosityEstimate,
-      isoUsed: res.isoUsed,
-      buildTimeMs: res.buildTimeMs,
-    });
-  }
 
-  // exact 一次性割线校正（CLI solveExactPorosity 同策略）：网格实测偏离目标时
-  // 用斜率调 iso 再建一档；变差或已够准则不重入（forceExactIso 单次消费）。
-  // stateSig 守卫（复审 L-3）：响应到达时若几何状态指纹已变（防抖窗内改参），
-  // 旧 fix 与新状态错配——弃用本轮校正，与 forceExactIso 的防护对称。
-  if (pendingExactFix) {
-    const fix = pendingExactFix;
-    pendingExactFix = null;
-    if (fix.stateSig !== undefined && fix.stateSig !== geometryStateKey(current)) {
-      // 状态已变：跳过校正（新状态的 rebuild 自带新 fix）
-    } else {
-    // 反馈量规则与 CLI / secantCorrectPorosity 共用 correctionFeedback（闭合网格=统一绕向后体积，非闭合=定向前口径）
-    const feedback = correctionFeedback(res);
-    const err = feedback - fix.target;
-    if (Math.abs(err) > 0.005 && Number.isFinite(fix.slope) && Math.abs(fix.slope) > 1e-6) {
-      let next = fix.iso + (fix.target - feedback) / fix.slope;
-      // 钳制域与求根域同源（C1：族场值域自适应，非硬编码 ±1.6）
-      const bLo = fix.band ? fix.band[0] : -1.6;
-      const bHi = fix.band ? fix.band[1] : 1.6;
-      next = Math.max(bLo, Math.min(bHi, next - fix.iso > 0.35 ? fix.iso + 0.35 : next < fix.iso - 0.35 ? fix.iso - 0.35 : next));
-      if (Math.abs(next - fix.iso) > 1e-4) {
-        // 失效未校正缓存，防二次 rebuild 命中旧 iso 帧
-        geoCache.delete(cacheKey(current, res.resolution) + meshContTag());
-        forceExactIso = { iso: next, stateKey: buildRequestKey(current, res.resolution) };
-        // 先落当前帧再校正，避免空白；校正完成后 scheduleRebuild 覆盖
-        queueMicrotask(() => scheduleRebuild(false, true));
+  // ── 候选评估：一步割线校正（割线步与胜出判定取共用规则 secantStepIso / secantWins，与同步导出路径、CLI 同源）──
+  // 反馈量规则与 CLI / secantCorrectPorosity 共用 correctionFeedback（闭合网格=统一绕向后体积，非闭合=定向前口径）
+  const feedback = correctionFeedback(res);
+  // 「结果真实落在所请求的 iso」：Worker 回报的 isoUsed 必须等于请求 iso（仅 exact 请求校验）
+  const isoLanded = res.isoUsed != null && Number.isFinite(res.isoUsed) && Math.abs(res.isoUsed - active.iso) <= 1e-9;
+  let correction: CorrectionRecord | null = null;
+  let apply = true;
+  let cacheable = true;
+  let afterApply: (() => void) | null = null;
+  const fix = active.fix;
+  if (active.isoSource !== 'none' && fix) {
+    if (active.attempt === 0) {
+      const next = secantStepIso(fix, feedback, isoLanded);
+      if (next !== null) {
+        // 需要校正：基准帧先落屏避免空白，但不入缓存（缓存只存定案帧）；校正请求回原设计、原 R、原档位
+        correction = { attempted: true, reason: 'pending' };
+        cacheable = false;
+        const nextIso = next;
+        const baseRes = res, baseFb = feedback;
+        afterApply = () => dispatchSecant(active, { rec, res: baseRes, feedback: baseFb }, nextIso);
+      } else {
+        correction = {
+          attempted: false,
+          reason: !isoLanded ? 'iso-not-landed' : !Number.isFinite(feedback) ? 'feedback-invalid' : 'within-tolerance',
+        };
+      }
+    } else if (active.base) {
+      // 校正帧返回：与基准候选比较，保留更接近目标且数值有效者
+      if (secantWins(fix.target, active.base.feedback, feedback, isoLanded)) {
+        correction = { attempted: true, improved: true, reason: 'secant-closer' };
+      } else {
+        // 误差扩大或数值无效：基准帧仍在画面上（派发校正时已落屏，期间无其它帧能应用），保留它并补入缓存
+        correction = { attempted: true, improved: false, reason: isoLanded ? 'secant-not-closer' : 'iso-not-landed' };
+        apply = false;
+        const base = active.base;
+        const kept = correction;
+        const baseGeoArrays: FrameGeometry = { positions: base.res.positions!, normals: base.res.normals!, indices: base.res.indices! };
+        afterApply = () => {
+          // 画面登记与缓存条目写同一个选择原因（否则冷路径停在 pending，缓存恢复路径却是 secant-not-closer）
+          if (appliedFrame === base.rec) appliedFrame = { ...base.rec, correction: kept };
+          cacheFrame({ ...base.rec, correction: kept }, baseGeoArrays);
+        };
       }
     }
+  }
+
+  // 画面帧登记：来源与观测量一次写齐（界面读数与导出快照共用这一份）
+  const rec: AppliedFrame = {
+    designSig: active.designSig, requestKey: active.requestKey, resolution: active.resolution, tier: active.tier,
+    iso: res.isoUsed, isoSource: active.isoSource, correction, meshClosed: res.meshClosed ?? null,
+    porosityEstimate: res.porosityEstimate, meshSolidFraction: res.meshSolidFraction ?? null,
+    vertCount: res.vertCount, triCount: res.triCount, mmPerWc: res.mmPerWc ?? currentMmPerWc(current),
+    surfaceArea: res.surfaceArea ?? null, envelopeVolume: res.envelopeVolume ?? null, nmEdgeCount: res.nmEdgeCount ?? null,
+  };
+  const geo: FrameGeometry = { positions: res.positions, normals: res.normals, indices: res.indices, colors: res.colors ?? null };
+  if (apply) {
+    if (import.meta.env?.DEV) {
+      console.debug('[Main] Worker result:', {
+        vertCount: res.vertCount,
+        triCount: res.triCount,
+        porosityEstimate: res.porosityEstimate,
+        isoUsed: res.isoUsed,
+        buildTimeMs: res.buildTimeMs,
+      });
     }
+    presentFrame(rec, geo);
+    if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
+    runPendingNLExport();
   }
-
-  if (lastBuildUsedExact && res.isoUsed != null && Number.isFinite(res.isoUsed)) {
-    lastExactIso = { iso: res.isoUsed, stateSig: geometryStateKey(current) };
-  }
-  lastPorosityEstimate = res.porosityEstimate;
-  lastMeshSolidFraction = res.meshSolidFraction ?? null;
-  // 红队 V-3a：混叠公式（如 sin(x*40)…）的非流形边占比可达 7%——采样定理警示
-  {
-    const nmRatio = res.nmEdgeCount != null && res.triCount > 0 ? res.nmEdgeCount / (res.triCount * 3) : 0;
-    if (nmRatio > 0.02 && !nmWarned) {
-      nmWarned = true;
-      flashToast('提示：公式变化太快，超出网格采样能力，导出质量会下降。建议降低公式里的频率（如 x*40 改成 x*20），或提高分辨率');
-    } else if (nmRatio <= 0.02) {
-      nmWarned = false;
-    }
-  }
-  if (res.isoUsed != null) lastIsoUsed = res.isoUsed;
-  lastBuildResolution = res.resolution;
-  if (current.slice < 100) schedulePercolation(80);   // 重建完成后刷新连通性预检
-  scheduleMicroPhysics(250);                              // 三向迂曲度 + 各向异性刚度（重建后自动刷新）
-
-  // 物理指标
-  if (res.surfaceArea != null && res.envelopeVolume != null) {
-    lastPhysicsMetrics = computePhysicsMetrics(
-      current.type,
-      res.porosityEstimate,
-      res.surfaceArea,
-      res.envelopeVolume,
-      current.material,
-      current.structureMode
-    );
-  } else {
-    lastPhysicsMetrics = null;
-  }
-
-  // 应用几何
-  applyGeometry(res.positions, res.normals, res.indices, res.vertCount, res.triCount, res.colors ?? null);
-  if (isNlRebuildPending()) { nlAppend('助手：几何重建完成 ✓'); setNlRebuildPending(false); }
-  runPendingNLExport();
 
   // 缓存结果：Worker 已 transfer 独占，直接存引用（不再 new 拷一份）。
   // applyGeometry 对恒等映射零拷贝挂 BufferAttribute；非恒等映射先 slice 再 warp，
   // 不会原地改规范几何。导出/测量路径只读 position/normal/index。
-  const cKey = cacheKey(current, res.resolution) + meshContTag();
-  geoCacheSet(cKey, {
-    positions: res.positions!,
-    normals: res.normals!,
-    indices: res.indices!,
-    vertCount: res.vertCount,
-    faceCount: res.triCount,
-    porosityEstimate: res.porosityEstimate,
-    meshSolidFraction: res.meshSolidFraction ?? null,
-    meshClosed: res.meshClosed,
-    isoUsed: res.isoUsed,
-    surfaceArea: res.surfaceArea,
-    envelopeVolume: res.envelopeVolume,
-  });
-
-  // 同步公式、提示栏
-  const st = current;
-  updateFormulaDisplay(st.type, st.weights, res.isoUsed ?? 0);
-  updateTips(st.type, st.porosity, st.thickness, res.porosityEstimate ?? null);
+  if (cacheable) cacheFrame(rec, geo);
+  afterApply?.();
+  publishFrameStatus();
 }
 
 function onWorkerError(err: string): void {
@@ -2911,9 +3126,11 @@ function onWorkerError(err: string): void {
   // worker emits a late result with the same id, it must not overwrite the
   // last known-good geometry or resolve a newer asynchronous build.
   activeBuild = null;
+  appliedFrame = null;
   levelsetOverrideStateKey = null;
   buildGeneration++;
   gpuSeq++;
+  publishFrameStatus();
   console.error('[Main] Worker error:', err);
   // 红队 V-2：静默失败通道——公式 NaN/退化权重/超容量等构建错误必须让用户看见
   flashToast(`构建失败：${err}`);
@@ -3618,7 +3835,8 @@ function bindShareAndExport(): void { // 分享链接与 URL
     const formulaDropped = shareFormulaDroppedLast();
     // 无 clipboard-write 权限的环境（Firefox/失焦标签/沙箱 iframe）会 reject，回退到手动复制
     navigator.clipboard.writeText(url).then(() => {
-      flashToast('分享链接已复制到剪贴板');
+      // 分享链接不携带外部 STL 容器（原文件不进 URL / 设计文件）：提示对方需重新上传同一文件
+      flashToast(meshCont ? '分享链接已复制到剪贴板（外部 STL 容器不随链接：对方需重新上传同一容器文件）' : '分享链接已复制到剪贴板');
     }).catch(() => {
       window.prompt('复制失败，请手动复制分享链接：', url);
     }).finally(() => {
@@ -3916,7 +4134,7 @@ document.getElementById('btn-export')?.addEventListener('click', (e) => {
     const btn = document.getElementById('btn-bbox');
     if (!bboxAnnotation) {
       bboxAnnotation = new BoundingBoxAnnotation(ctx.scene);
-      if (baseGeo) bboxAnnotation.update(baseGeo, effWidthMm(getState()));
+      if (baseGeo) bboxAnnotation.update(baseGeo, domainWidthMm(getState()));
       btn?.classList.add('on');
     } else {
       bboxAnnotation.dispose();
@@ -3930,7 +4148,7 @@ document.getElementById('btn-export')?.addEventListener('click', (e) => {
     const btn = document.getElementById('btn-caliper');
     if (!caliperTool) {
       if (meshFill) {
-        caliperTool = new CaliperTool(ctx.renderer, ctx.camera, ctx.scene, meshFill, getState().cellSize);
+        caliperTool = new CaliperTool(ctx.renderer, ctx.camera, ctx.scene, meshFill, currentMmPerWc());
         caliperTool.enable();
         btn?.classList.add('on');
       }

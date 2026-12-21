@@ -24,11 +24,13 @@ export interface MeshCheck {
 }
 
 export interface MeshDomain {
-  /** mm / 归一化单位（归一化 phys 域 × scale = 原始 mm） */
+  /** mm / 归一化单位（归一化 phys 域 × scale = 原始 mm）；wc = phys × π，故 mm/wc = scale/π */
   scale: number;
   cx: number;
   cy: number;
   cz: number;
+  /** 原文件坐标系下的三轴跨度（mm）——交付清单披露用；几何导出按 scale 换算，不用它拉伸顶点 */
+  extentsMm: [number, number, number];
 }
 
 export interface MeshSDFResult {
@@ -38,10 +40,27 @@ export interface MeshSDFResult {
   check: MeshCheck;
   /**
    * 容器封闭体积（归一化 phys 域，散度定理 |Σ v·(v×v)|/6 ÷ scale³）。
-   * 孔隙率分母的唯一定义源（container 专项 2026-09-13）：mm³ = volumePhys × (periods/2)³。
+   * 孔隙率分母的唯一定义源（container 专项 2026-09-13）：mm³ = volumePhys × domain.scale³
+   *（wc = phys × π，故 mm/wc = domain.scale/π；【2026-12-20 第三轮】此前误记为 × (periods/2)³）。
    * 水密 fail-closed 在先保证闭包可积；零/超域（>8）为退化输入，结构化拒绝。
    */
   volumePhys: number;
+  /** 输入 STL 字节的内容指纹（非加密，16 位十六进制）——缓存键与交付清单据此区分「同名、同三角数、同最长边但不同形状」的容器 */
+  hash: string;
+}
+
+/**
+ * 字节内容指纹：两条不同初值/乘子的 FNV-1a 通道拼成 16 位十六进制。同步、零依赖，
+ * 主线程 / Worker / CLI 通用。只用于身份区分与追溯，不是校验和（交付包的 SHA-256 另算）。
+ */
+export function fingerprintBytes(ab: ArrayBuffer): string {
+  const u8 = new Uint8Array(ab);
+  let h1 = 0x811c9dc5, h2 = 0x9747b28c;
+  for (let i = 0; i < u8.length; i++) {
+    h1 = Math.imul(h1 ^ u8[i], 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ u8[i], 0x5bd1e995) >>> 0;
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
 
 /** STL 解析（binary + ASCII 自动识别）+ 顶点焊接（STL 是面汤：同坐标顶点量化合并恢复共享索引） */
@@ -326,5 +345,5 @@ export function computeMeshSDF(stlBuffer: ArrayBuffer, n: number, onProgress?: (
     }
     if (onProgress) onProgress((k + 1) / n); // 每 z 切片一报（B+ 流式进度）
   }
-  return { sdf, n, domain: { scale, cx, cy, cz }, check, volumePhys };
+  return { sdf, n, domain: { scale, cx, cy, cz, extentsMm: [bx - ax, by - ay, bz - az] }, check, volumePhys, hash: fingerprintBytes(stlBuffer) };
 }

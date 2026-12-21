@@ -13,8 +13,8 @@ import { orientSurface } from '../geometry/mesh-orientation';
  * 顶点法线独立判向会把局部一致的缠绕打碎（实测恶化 ~5×），已废弃。
  * 法线行始终写归一化几何法线（与缠绕严格自洽，Abaqus/COMSOL 重建实体依赖此约定）。
  *
- * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor），
- *              使导出模型总宽 = cellSize mm（meshCont 时用其归一化 scale）。默认 1。
+ * @param scale wc → mm 缩放因子（core/units 的 wcToMmFactor / resolveMmPerWc，单位 mm/wc）：
+ *              导出顶点 = wc × scale，wc 域全宽 = 2π·scale mm（自动口径下 = 周期数 mm；显式总宽、外部容器下不同）。默认 1。
  * @param normals 已废弃（保留签名兼容）：定向改由 orientConsistently 全局传播保证
  */
 export function buildBinarySTL(
@@ -30,8 +30,9 @@ export function buildBinarySTL(
   const buf = new ArrayBuffer(headerSize + 4 + triCount * triSize);
   const dv = new DataView(buf);
 
-  // header：写入单位与参数提示（C 样式截断到 80 字节）
-  const header = 'TPMS Explorer binary STL; units=mm; scale=uniform (cellSize or normalized)';
+  // header：写入单位与换算因子（C 样式截断到 80 字节）。
+  // 【第三轮补做 2026-12-21】旧文案「cellSize or normalized」在显式总宽 / 外部容器下不成立，改为写明实际 mm/wc
+  const header = `TPMS Explorer binary STL; units=mm; scale=uniform (mm per wc=${scale.toFixed(6)})`;
   for (let i = 0; i < header.length && i < headerSize; i++) dv.setUint8(i, header.charCodeAt(i));
   dv.setUint32(headerSize, triCount, true);
 

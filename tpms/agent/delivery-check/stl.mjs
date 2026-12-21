@@ -105,6 +105,10 @@ export function analyzeStl(buf) {
     if (nx * kx + ny * ky + nz * kz <= 0) normalDisagree++;
   }
   const vertexCount = vmap.size;
+  // 相对竖直轴（z 向、过包围盒中心）的最大径向距离：圆柱容器的截面圆 / 直径核对用（平台圆柱口径 = 轴线 z）
+  const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2;
+  let maxRadial = 0;
+  for (let v = 0; v < vertexCount; v++) { const r = Math.hypot(xyz[v * 3] - cx, xyz[v * 3 + 1] - cy); if (r > maxRadial) maxRadial = r; }
   // 边统计：无向边键 = min·K + max（K=2^26，上限 1000 万三角 ⇒ 顶点 < 2^25，键 < 2^51 可被 double 精确表示）
   const K = 1 << 26;
   let edgeUse = 0;
@@ -131,7 +135,7 @@ export function analyzeStl(buf) {
   }
   Object.assign(out, {
     bboxMin: lo, bboxMax: hi, spans: hi.map((v, i) => v - lo[i]),
-    signedVolume: v6 / 6, vertexCount, edgeCount, openEdges, nonManifoldEdges, misorientedEdges,
+    signedVolume: v6 / 6, vertexCount, edgeCount, openEdges, nonManifoldEdges, misorientedEdges, maxRadial,
     nonFinite, degenerateIndex, degenerateArea, normalDisagree, zeroNormal,
     mergeRule: 'float32 三分量逐位相等（−0 归一为 +0），零焊接容差',
   });

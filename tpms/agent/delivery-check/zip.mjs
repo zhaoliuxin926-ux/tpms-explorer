@@ -1,8 +1,11 @@
 // delivery-check/zip.mjs —— Web 交付包（tpms-delivery/1.0，STORED ZIP）独立读回 + 验收编排。
 // 不解压到磁盘：先只读文件尾部与中央目录，核对条目数/偏移/长度/名称与各成员预算，再逐成员读取
 // （CRC32 分块流式计算；只有清单、设计文件和清单指定的 STL 进入内存）。范围：平台「导出交付包」
-// 写出的包（export-controller.ts pkg 分支 + buildStoredZip）。压缩存储、外部 STL 容器、端板、渐变、
-// 自定义公式等超出当前实现的情形逐项标 unsupported，不替收件人下结论。
+// 写出的包（export-controller.ts pkg 分支 + buildStoredZip）。压缩存储、端板、渐变、自定义公式等超出当前实现的
+// 情形逐项标 unsupported，不替收件人下结论。
+// 支持的尺寸口径（2026-12-21，工具 1.1.0）：立方体（总宽 L、包络 L³）；圆柱（直径与高度均为 L、包络 πL³/4、
+// 截面圆核对）；外部 STL 容器（清单 container 段的原文件外形与体积——原文件不随包，只核对清单字段之间、
+// 清单与 STL 独立积分之间的一致性）。容器段缺失或不全的包仍标 unsupported，不按周期推断。
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { BudgetError, memberNameProblem, mk, sha16 } from './common.mjs';
@@ -263,7 +266,7 @@ export function checkZip(zipReal) {
   }
 
   // 设计文件
-  let state = null;
+  let state = null, designDoc = null;
   const dj = readJsonMember('design.json');
   if (dj.missing) checks.push(mk('zip.design', DESIGN_TITLE, 'fail', { measured: '包内无 design.json', reason: '交付包缺少设计文件，无法核对设计与几何是否同一版', next: '重新导出交付包' }));
   else if (dj.error) checks.push(mk('zip.design', DESIGN_TITLE, 'fail', { measured: `不是合法 JSON（${dj.error}）`, next: '重新导出交付包' }));
@@ -271,14 +274,17 @@ export function checkZip(zipReal) {
   else if (!dj.value.state || typeof dj.value.state !== 'object') checks.push(mk('zip.design', DESIGN_TITLE, 'fail', { measured: 'design.json 缺少 state', next: '重新导出交付包' }));
   else {
     state = dj.value.state;
+    designDoc = dj.value;
     checks.push(mk('zip.design', DESIGN_TITLE, 'pass', { measured: `state：${state.type} / 孔隙率 ${state.porosity}% / ${state.structureMode} / ${state.containerShape} / ${state.cellSize} 周期 / 材料 ${state.material}` }));
   }
 
   // 清单 ↔ 设计字段
   const sc = manifest?.sizeContract ?? {}, prov = manifest?.modelProvenance ?? {};
+  const cont = manifest?.container ?? null;                                   // 外部 STL 容器包的追溯段（平台「导出交付包」写入）
+  const designWidth = state ? (state.specimenSizeMm ?? state.cellSize) : null; // effWidthMm(s)：显式总宽优先，否则 1 周期 = 1 mm
   if (manifest && state) {
     const dp = [];
-    const width = state.specimenSizeMm ?? state.cellSize; // effWidthMm(s)：显式总宽优先，否则 1 周期 = 1 mm
+    const width = designWidth;
     const eq = (label, a, b) => { if (a !== b) dp.push(`${label}：清单 ${JSON.stringify(a)} ≠ 设计 ${JSON.stringify(b)}`); };
     eq('曲面族', prov.type, state.type);
     eq('结构模式', prov.structureMode, state.structureMode);
@@ -292,21 +298,33 @@ export function checkZip(zipReal) {
     const stlExpected = `tpms-${state.type}-p${state.porosity}-${state.structureMode}.stl`;
     if (stlEntry && stlEntry.name !== stlExpected) dp.push(`STL 文件名 ${stlEntry.name} 与设计 ${stlExpected} 不符——几何与设计不是同一版`);
     checks.push(mk('zip.design_vs_manifest', '清单与设计字段一致（曲面/结构/容器/材料/周期/总宽/单胞/STL 名）', dp.length ? 'fail' : 'pass', {
-      measured: dp.length ? brief(dp) : `${prov.type}/${prov.structureMode}/${prov.containerShape}/${prov.material}；${sc.periods} 周期 × ${fmt(sc.cellSizeMm, 4)} mm = ${sc.totalWidthMm} mm`,
+      measured: dp.length ? brief(dp)
+        : sc.totalWidthMm === null
+          ? `${prov.type}/${prov.structureMode}/${prov.containerShape}/${prov.material}；${sc.periods} 周期 × ${fmt(sc.cellSizeMm, 4)} mm（单胞 = wc 域全宽 ${fmt(sc.domainWidthMm, 4)} mm ÷ 周期；外部容器不记总宽）`
+          : `${prov.type}/${prov.structureMode}/${prov.containerShape}/${prov.material}；${sc.periods} 周期 × ${fmt(sc.cellSizeMm, 4)} mm = ${sc.totalWidthMm} mm`,
       reason: dp.length ? '清单与设计字段相互矛盾——包内混入了另一版设计或字段被改写' : undefined, next: dp.length ? '重新导出交付包（导出期间不要改动设计参数）' : undefined,
     }));
   }
 
-  // 范围：超出当前实现的情形逐项列出（不虚构结论）
+  // 尺寸与包络基准（STL 跨度 / 孔隙率分母）：
+  //   立方体 = 清单总宽 L（三轴跨度 L、包络 L³）；
+  //   圆柱   = 直径与高度均为 L、包络 πL³/4（平台 surface-nets 解析包络口径，轴线 z）；
+  //   外部 STL 容器 = 清单 container 段的原文件外形与体积（原文件不随包：体积不重算，只核对它与 STL 积分孔隙率、清单字段之间的一致性）。
+  // 超出当前实现的情形逐项列出（不虚构结论）
   const scope = [];
   if (manifest && !state) scope.push('设计文件缺失或无法解析——尺寸与孔隙率的核对基准无法确定');
-  if (manifest && sc.totalWidthMm === null) scope.push('外部 STL 容器（sizeContract.totalWidthMm 为空，总宽与单胞无法按周期推断）');
+  const isCylinder = state?.containerShape === 'cylinder';
+  const containerExt = Array.isArray(cont?.extentsMm) && cont.extentsMm.length === 3 ? cont.extentsMm : null;
+  // 外部容器包 = 清单总宽为空且 container 段完整（外形三个正数 + 体积正数）；段缺失或不全的包仍超出支持范围（不按周期推断）
+  const containerOk = !!(manifest && sc.totalWidthMm === null && cont && containerExt && containerExt.every((v) => num(v) && v > 0) && num(cont.volumeMm3) && cont.volumeMm3 > 0);
+  if (manifest && sc.totalWidthMm === null && !containerOk) {
+    scope.push(cont
+      ? '外部 STL 容器（清单 container 段字段不全或非法：需 extentsMm 三个正数与 volumeMm3）'
+      : '外部 STL 容器（sizeContract.totalWidthMm 为空且清单无 container 段，总宽与单胞无法按周期推断）');
+  }
   if (state) {
-    // 2026-12-20 更正：平台并非一律导不出圆柱容器（界面口径实测 Gyroid 135 组参数中 2 组可导出），
-    // 未支持的原因是本工具尚未实现圆柱口径核对（直径 / 高度 / πL³/4 分母）
-    if (state.containerShape === 'cylinder') scope.push('圆柱容器交付包（本工具尚未实现圆柱口径核对：直径 / 高度 / πL³/4 分母；平台仅在个别参数下能导出圆柱容器）');
-    else if (state.containerShape === 'mesh') { if (sc.totalWidthMm !== null) scope.push('外部 STL 容器（清单却给出总宽，字段矛盾）'); }
-    else if (state.containerShape !== 'cube') scope.push(`容器 ${JSON.stringify(state.containerShape)}`);
+    if (state.containerShape === 'mesh') { if (sc.totalWidthMm !== null) scope.push('外部 STL 容器（清单却给出总宽，字段矛盾）'); }
+    else if (state.containerShape !== 'cube' && state.containerShape !== 'cylinder') scope.push(`容器 ${JSON.stringify(state.containerShape)}`);
     if (num(state.endplateMm) && state.endplateMm > 0) scope.push(`实心端板 ${state.endplateMm} mm（STL 含端板，孔隙率与尺寸口径不同）`);
     if (typeof state.customFormula === 'string' && state.customFormula.trim()) scope.push('自定义公式曲面');
     if (state.hybrid?.enabled) scope.push('异族拼接（hybrid）');
@@ -317,10 +335,42 @@ export function checkZip(zipReal) {
     if (state.manifold?.kind && state.manifold.kind !== 'identity') scope.push(`非欧度规映射（${state.manifold.kind}）`);
     if (state.model && state.model !== 'surface') scope.push(`模型类型 ${state.model}`);
   }
-  checks.push(mk('zip.scope', '交付包类型在支持范围内（标准曲面 / 立方体 / 无端板 / 无渐变与自定义）', scope.length ? 'unsupported' : 'pass', {
-    measured: scope.length ? brief(scope) : '标准曲面设计', reason: scope.length ? '以下情形超出当前验收实现，尺寸/孔隙率/指标核对未执行' : undefined,
+  let basis = null;
+  if (containerOk) basis = { kind: 'container', extents: containerExt, envelope: cont.volumeMm3, domainWidthMm: sc.domainWidthMm, resolution: prov.resolution };
+  else if (manifest && num(sc.totalWidthMm) && sc.totalWidthMm > 0) {
+    basis = isCylinder
+      ? { kind: 'cylinder', L: sc.totalWidthMm, envelope: (Math.PI * sc.totalWidthMm ** 3) / 4, resolution: prov.resolution }
+      : { kind: 'cube', L: sc.totalWidthMm, envelope: sc.totalWidthMm ** 3 };
+  }
+  if (manifest && state && !basis && !scope.length) scope.push('清单 sizeContract 缺少可用的尺寸基准（totalWidthMm / container）');
+  checks.push(mk('zip.scope', '交付包类型在支持范围内（标准曲面 / 立方体、圆柱或外部 STL 容器 / 无端板 / 无渐变与自定义）', scope.length ? 'unsupported' : 'pass', {
+    measured: scope.length ? brief(scope) : `标准曲面设计（${basis?.kind === 'container' ? '外部 STL 容器' : basis?.kind === 'cylinder' ? '圆柱容器' : '立方体'}）`, reason: scope.length ? '以下情形超出当前验收实现，尺寸/孔隙率/指标核对未执行' : undefined,
     next: scope.length ? '本工具目前只验收标准曲面设计的交付包；上述情形请另行核对' : undefined,
   }));
+
+  // 外部容器包：清单追溯字段自洽（container 段 / wc 域全宽 / mm/wc / 单胞 / 包络 / 设计文件声明）——原文件不随包，只能核对清单内部与几何的一致性
+  if (containerOk) {
+    const tp = [];
+    if (cont.source !== 'external-stl') tp.push(`container.source=${JSON.stringify(cont.source)}（应为 external-stl）`);
+    if (typeof cont.file !== 'string' || !cont.file) tp.push('container.file 缺失');
+    if (!/^[0-9a-f]{16}$/.test(String(cont.fingerprint ?? ''))) tp.push('container.fingerprint 不是 16 位十六进制内容指纹');
+    if (typeof cont.note !== 'string' || !/不在交付包内|重新上传/.test(cont.note)) tp.push('container.note 未明示原文件不在包内');
+    if (!Array.isArray(designDoc?.notCaptured) || !designDoc.notCaptured.some((x) => /容器/.test(String(x)))) tp.push('design.json 未声明容器原文件不在设计文件内');
+    if (!num(sc.domainWidthMm) || sc.domainWidthMm <= 0) tp.push('sizeContract.domainWidthMm 缺失或非法');
+    else {
+      const longest = Math.max(...containerExt);
+      if (Math.abs(longest - 0.95 * sc.domainWidthMm) > 1e-6 * sc.domainWidthMm) tp.push(`容器最长轴 ${fmt(longest, 6)} mm ≠ 0.95 × wc 域全宽 ${fmt(sc.domainWidthMm, 6)} mm`);
+      if (!num(sc.mmPerWc) || sc.mmPerWc <= 0 || Math.abs(sc.mmPerWc - sc.domainWidthMm / (2 * Math.PI)) > 1e-9 * sc.domainWidthMm) tp.push('sizeContract.mmPerWc ≠ wc 域全宽 ÷ 2π');
+      else if (num(cont.mmPerWc) && Math.abs(cont.mmPerWc - sc.mmPerWc) > 1e-9 * sc.mmPerWc) tp.push(`container.mmPerWc ${fmt(cont.mmPerWc, 9)} ≠ sizeContract.mmPerWc ${fmt(sc.mmPerWc, 9)}`);
+      if (num(sc.periods) && sc.periods > 0 && num(sc.cellSizeMm) && Math.abs(sc.cellSizeMm - sc.domainWidthMm / sc.periods) > 1e-9 * sc.cellSizeMm) tp.push('sizeContract.cellSizeMm ≠ wc 域全宽 ÷ 周期');
+    }
+    if (num(prov.envelopeVolumeMm3) && Math.abs(prov.envelopeVolumeMm3 - cont.volumeMm3) > 1e-6 * cont.volumeMm3) tp.push(`清单包络 ${fmt(prov.envelopeVolumeMm3, 6)} mm³ ≠ 容器体积 ${fmt(cont.volumeMm3, 6)} mm³`);
+    checks.push(mk('zip.container_trace', '外部容器追溯字段自洽（container 段 / wc 域全宽 = 最长轴 ÷ 0.95 / mm/wc = 域全宽 ÷ 2π / 单胞 / 包络 / 设计文件声明）', tp.length ? 'fail' : 'pass', {
+      measured: tp.length ? brief(tp) : `${cont.file}：外形 ${containerExt.map((v) => fmt(v, 4)).join(' × ')} mm，容器体积 ${fmt(cont.volumeMm3, 3)} mm³，指纹 ${cont.fingerprint}`,
+      reason: tp.length ? '清单字段相互矛盾或追溯信息不全——包内几何无法对应到确定的容器原文件' : undefined,
+      next: tp.length ? '重新导出交付包（用修复后的平台重新上传同一容器文件）' : undefined,
+    }));
+  }
 
   // STL：复用结构类读回 + 清单 meshHash + 尺寸 + 孔隙率披露（Web 包无显式目标容差，不套用 G60 硬门）
   let stl = null, stlUsable = false, pStl = null;
@@ -337,30 +387,72 @@ export function checkZip(zipReal) {
       reason: hashSuffix && !stl.fatal ? (hashOk ? undefined : 'STL 与清单记录的不是同一版网格') : `meshHash 格式无法识别（${JSON.stringify(prov.meshHash)}）`,
       next: hashSuffix && !hashOk && !stl.fatal ? '重新导出交付包' : undefined,
     }));
-    const L = sc.totalWidthMm;
-    const inScope = scope.length === 0 && num(L) && L > 0;
+    const L = basis && basis.kind !== 'container' ? basis.L : null;
+    const inScope = scope.length === 0 && !!basis;
     if (stl.fatal || !inScope) checks.push(mk('stl.size', 'STL 三轴跨度 vs 清单总宽', 'unsupported', { reason: stl.fatal ? 'STL 文件级结构不合法' : `总宽不可核对——${brief(scope)}` }));
-    else {
+    else if (basis.kind === 'container') {
+      // 外部容器：每轴跨度 ≤ 原文件外形 + 离散容差（等值面在容器壁的线性插值外凸，实测约 ≤2 体素），且不小于外形的 80%
+      //（填充到位的实体三轴都延伸到容器壁；小得多 = 几何偏小或换错了容器）。原文件不随包，外形取自清单 container.extentsMm。
+      const voxel = num(basis.resolution) && basis.resolution > 0 && num(basis.domainWidthMm) && basis.domainWidthMm > 0 ? basis.domainWidthMm / basis.resolution : null;
+      const tolOf = (e) => (voxel ? 2 * voxel : 0.03 * e) + 1e-6;
+      const over = stl.spans.map((s, a) => ({ axis: 'xyz'[a], span: s, over: s - basis.extents[a], tol: tolOf(basis.extents[a]) })).filter((o) => o.over > o.tol);
+      const small = stl.spans.map((s, a) => ({ axis: 'xyz'[a], span: s, extent: basis.extents[a] })).filter((o) => o.span < 0.8 * o.extent);
+      const badC = over.length + small.length;
+      checks.push(mk('stl.size', `STL 三轴跨度 vs 容器原文件外形 ${basis.extents.map((v) => fmt(v, 4)).join(' / ')} mm（外凸 ≤ ${voxel ? `${fmt(2 * voxel, 4)} mm（2 体素）` : '3% × 外形'}/轴；不小于外形的 80%）`, badC ? 'fail' : 'pass', {
+        measured: stl.spans.map((s) => fmt(s, 4)).join(' / ') + ' mm', expected: `${basis.extents.map((v) => fmt(v, 4)).join(' / ')} mm + 容差`, unit: 'mm',
+        reason: badC ? [
+          over.length ? `${over.map((o) => `${o.axis} 轴 ${fmt(o.span, 4)} mm 超出外形 ${fmt(o.over, 4)} mm（容差 ${fmt(o.tol, 4)}）`).join('、')}——尺度错配（如按周期数或 π 倍换算）` : '',
+          small.length ? `${small.map((o) => `${o.axis} 轴 ${fmt(o.span, 4)} mm`).join('、')}不足外形的 80%——几何偏小或换错了容器` : '',
+        ].filter(Boolean).join('；') : undefined,
+        next: badC ? '核对容器原文件与导出设置后重新导出交付包' : undefined,
+      }));
+    } else {
       const tol = SIZE_REL_TOL * L;
       const bad = stl.spans.map((s, a) => ({ axis: 'xyz'[a], span: s })).filter((o) => Math.abs(o.span - L) > tol);
-      checks.push(mk('stl.size', `STL 三轴跨度（清单总宽 ${L} mm，每轴 ±${fmt(tol, 4)} mm）`, bad.length ? 'fail' : 'pass', {
+      // 圆柱：直径（x / y）与高度（z）均为 L；截面圆另见 stl.cross_section
+      checks.push(mk('stl.size', basis.kind === 'cylinder' ? `STL 三轴跨度（圆柱直径 × 2 与高度均为清单总宽 ${L} mm，每轴 ±${fmt(tol, 4)} mm）` : `STL 三轴跨度（清单总宽 ${L} mm，每轴 ±${fmt(tol, 4)} mm）`, bad.length ? 'fail' : 'pass', {
         measured: stl.spans.map((s) => fmt(s, 4)).join(' / ') + ' mm', expected: `${L} / ${L} / ${L} mm`, unit: 'mm', tolerance: '±2%',
         reason: bad.length ? `${bad.map((o) => `${o.axis} 轴 ${fmt(o.span, 4)} mm`).join('、')}与清单总宽不符——尺度错配` : undefined,
         next: bad.length ? '核对设计的试样总宽后重新导出交付包' : undefined,
       }));
     }
+    // 圆柱：截面圆——相对 z 轴（过包围盒中心）的最大径向距离 ≈ 直径/2。容差 3 体素（壁面线性插值外凸实测约 1.7 体素）；
+    // 立方体角点在 L/√2 ≈ 0.707 L，远在容差之外——把立方体标成圆柱在此被抓出
+    if (!stl.fatal && inScope && basis.kind === 'cylinder') {
+      const tolR = num(basis.resolution) && basis.resolution > 0 ? (3 * L) / basis.resolution : 0.05 * L;
+      const okR = num(stl.maxRadial) && Math.abs(stl.maxRadial - L / 2) <= tolR;
+      checks.push(mk('stl.cross_section', `STL 截面圆（相对 z 轴的最大径向距离 ≈ 直径/2 = ${fmt(L / 2, 4)} mm，容差 ±${fmt(tolR, 4)} mm）`, okR ? 'pass' : 'fail', {
+        measured: num(stl.maxRadial) ? `${fmt(stl.maxRadial, 4)} mm` : undefined, expected: `${fmt(L / 2, 4)} mm`, unit: 'mm',
+        reason: okR ? undefined : `径向最大距离 ${fmt(stl.maxRadial, 4)} mm 偏离半径 ${fmt(L / 2, 4)} mm——截面不是该直径的圆（立方体角点在 ${fmt(L / Math.SQRT2, 4)} mm）`,
+        next: okR ? undefined : '重新导出交付包（核对容器形状与总宽）',
+      }));
+    }
+    // 圆柱 / 外部容器的分母口径（πL³/4 / 容器体积）不靠清单字段（清单不记录包络体积），由下面两项交叉核对抓出：
+    // stl.porosity_manifest（清单 porosityMesh vs 本工具独立积分）与 zip.metrics_claim（清单 E*/Es 的隐含孔隙率）
     if (stl.fatal || !stlUsable || !inScope) checks.push(mk('stl.porosity_disclosure', 'STL 孔隙率披露（闭合体积 / 容器体积）', 'unsupported', { reason: stl.fatal || !stlUsable ? '网格有坏边/退化面，闭合体积不成立' : `孔隙率口径不可核对——${brief(scope)}` }));
     else {
-      const env = L ** 3; // 范围判定已限定为立方体
+      const env = basis.envelope;
       pStl = 1 - Math.abs(stl.signedVolume) / env;
       const target = num(state?.porosity) ? state.porosity / 100 : null;
       const dev = target === null ? null : Math.abs(pStl - target);
-      const envelope = `L³ = ${fmt(env, 3)}`;
+      const envelope = basis.kind === 'cube' ? `L³ = ${fmt(env, 3)}`
+        : basis.kind === 'cylinder' ? `πL³/4 = ${fmt(env, 3)}（L = ${fmt(L, 6)} mm）`
+          : `容器体积 ${fmt(env, 3)}（清单 container.volumeMm3；原文件不随包，本工具不重算）`;
       checks.push(mk('stl.porosity_disclosure', `STL 孔隙率披露（设计目标 ${state?.porosity}%；Web 包无显式目标容差，相差 >2pp 仅提示）`, dev === null ? 'unsupported' : dev > POROSITY_WARN ? 'warn' : 'pass', {
         measured: fmt(pStl, 6), expected: target, unit: '小数', source: `分母 ${envelope} mm³；实体体积 ${fmt(Math.abs(stl.signedVolume), 3)} mm³`,
         reason: dev === null ? '设计文件缺少孔隙率' : `与设计目标相差 ${(dev * 100).toFixed(3)} pp${dev > POROSITY_WARN ? '（>2pp）：请核对是否为预期' : ''}`,
       }));
       facts.porosity = { stl: pStl, target, devPp: dev === null ? null : dev * 100, volume: Math.abs(stl.signedVolume), envelope };
+      // 圆柱 / 外部容器：清单 porosityMesh（平台按同一包络算）须与本工具的独立积分一致——分母或几何不一致在此抓出
+      if (basis.kind !== 'cube') {
+        const pm = prov.porosityMesh;
+        const pmOk = num(pm) && Math.abs(pStl - pm) <= 1e-3;
+        checks.push(mk('stl.porosity_manifest', `清单 porosityMesh 与 STL 独立积分孔隙率一致（相差 ≤0.001；分母 ${envelope} mm³）`, !num(pm) ? 'not_applicable' : pmOk ? 'pass' : 'fail', {
+          measured: `STL 独立积分 ${fmt(pStl, 6)}`, expected: num(pm) ? `清单 porosityMesh ${fmt(pm, 6)}` : '清单未记录 porosityMesh', unit: '小数', tolerance: '0.001',
+          reason: num(pm) && !pmOk ? `清单孔隙率与包内 STL 按同一包络的独立积分相差 ${fmt(Math.abs(pStl - pm) * 100, 4)} pp——分母口径或几何不一致` : undefined,
+          next: num(pm) && !pmOk ? '重新导出交付包；不要引用清单孔隙率与物理指标' : undefined,
+        }));
+      }
     }
     facts.stl = { file: stlEntry.name, bytes: stlEntry.bytes.length, triCount: stl.triCount, vertexCount: stl.vertexCount, spans: stl.spans,
       openEdges: stl.openEdges, nonManifoldEdges: stl.nonManifoldEdges, misorientedEdges: stl.misorientedEdges };
@@ -397,7 +489,11 @@ export function checkZip(zipReal) {
     buildResolution: prov.resolution ?? null, isoUsed: prov.isoUsed ?? null, exactSolver: prov.exactSolver ?? null,
     resolutionNote: '界面请求的分辨率不随包保存（design.json 无该字段），此处仅为清单记录的实际构建值，两者无法对照',
   } : null;
-  if (manifest && sc.totalWidthMm === null) facts.sizeContract = '外部 STL 容器口径：清单总宽为空，未按周期推断';
+  if (containerOk) {
+    facts.container = { file: cont.file, fingerprint: cont.fingerprint, extentsMm: containerExt, volumeMm3: cont.volumeMm3, domainWidthMm: sc.domainWidthMm, mmPerWc: sc.mmPerWc,
+      note: '外部 STL 容器口径：原文件不随包；外形与体积取自清单 container 段，本工具核对 STL 跨度 / 独立积分孔隙率与清单字段的一致性' };
+  } else if (manifest && sc.totalWidthMm === null) facts.sizeContract = '外部 STL 容器口径：清单总宽为空且无完整 container 段，未按周期推断';
+  if (basis?.kind === 'cylinder') facts.cylinder = { diameterMm: basis.L, heightMm: basis.L, envelopeMm3: basis.envelope, maxRadialMm: stl?.maxRadial ?? null };
   facts.notObtained = ['求解结果（交付包不含 INP，也未运行求解器）', '实体压缩试验数据'];
   return { input, checks, facts };
 }

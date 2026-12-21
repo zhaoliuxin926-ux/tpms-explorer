@@ -7,12 +7,14 @@
  *  - 定向保持：雅可比行列式 > 0（采样网格全域）、映射后符号体积 > 0；
  *  - 无退化：映射后最小三角形面积受控（无折叠/零面积）；
  *  - 周期对齐：cylinder 域两端映射到同一角度截面（θ 差 = 2π）；
- *  - 单位一致性：identity 恒等。
+ *  - 单位一致性：identity 恒等；
+ *  - 脚本导出一致（G 段，2026-12-21）：Python 脚本的映射块与平台 mapPoint 逐点一致（mm ↔ wc 换算口径），
+ *    MATLAB 脚本径向族口径同 Python（源码钉）。需 python3 + numpy。
  *
  * 运行：node manifold_audit.mjs
  */
 
-import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -28,6 +30,7 @@ const BUNDLE = join(tmpdir(), 'tpms_manifold_audit_bundle.mjs');
   writeFileSync(entry, [
     `export { mapGeometry, mapPoint, jacobianDet } from ${JSON.stringify(join(PLATFORM, 'src/core/manifold-mapping.ts'))};`,
     `export { buildSurface } from ${JSON.stringify(join(PLATFORM, 'src/geometry/surface-nets.ts'))};`,
+    `export { buildPythonScript, buildMatlabScript } from ${JSON.stringify(join(PLATFORM, 'src/export/script-exporter.ts'))};`,
     `export type { ManifoldKind, ManifoldConfig } from ${JSON.stringify(join(PLATFORM, 'src/core/manifold-mapping.ts'))};`,
   ].join('\n'));
   const rolldown = join(PLATFORM, 'node_modules/.bin/rolldown' + (process.platform === 'win32' ? '.cmd' : ''));
@@ -35,7 +38,7 @@ const BUNDLE = join(tmpdir(), 'tpms_manifold_audit_bundle.mjs');
   if (r.status !== 0) { console.error('rolldown 打包失败:', r.stdout, r.stderr); process.exit(1); }
   try { rmSync(entry, { force: true }); } catch { /* 忽略 */ }
 }
-const { mapGeometry, mapPoint, jacobianDet, buildSurface } = await import(pathToFileURL(BUNDLE));
+const { mapGeometry, mapPoint, jacobianDet, buildSurface, buildPythonScript, buildMatlabScript } = await import(pathToFileURL(BUNDLE));
 
 let pass = 0, fail = 0;
 const ok = (name, detail = '') => { pass++; console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ''}`); };
@@ -268,6 +271,101 @@ console.log('\n[F] 主线程缓存保持未映射规范几何');
     : bad('applyGeometry 可能原地污染 Worker/LRU 几何');
 }
 
+// ────────────────────────────── G. 脚本导出的映射块 = 平台映射 ──────────────────────────────
+console.log('\n[G] Python 脚本导出的非欧度规映射块与平台 mapPoint 逐点一致（需 python3 + numpy）');
+{
+  // 平台口径：applyGeometry 在 wc 域（[-π·k, π·k]，k = 周期数）上映射，radius 取 wc 原值、half = π·k；导出时顶点 × mm/wc
+  // （= width_mm ÷ 2π·k）。脚本的 mesh.points 为 mm：须先 × 2π·k/width_mm 换回 wc。
+  // 【第三轮补做 2026-12-21】旧脚本 K2R = 2π/width_mm（域压成 [-π, π]）且 R0 再乘 K2R，cylinder/torus 的 half 还多乘了 K2R
+  // （= 2π²，整圈卷曲只剩约 57°）——与平台导出的几何逐点偏差达映射后尺寸的 17%–330%（identity / metric 除外）。
+  const mkState = (over) => ({
+    type: 'gyroid', porosity: 60, cellSize: 2, thickness: 1, weights: [1, 1, 1, 1],
+    structureMode: 'solid_network', containerShape: 'cube', gradientDir: 'z', endplateMm: 0,
+    sliceAxis: 'z', sliceInvert: false,
+    hybrid: { enabled: false, typeB: 'diamond', blendFunction: 'sigmoid', blendCenter: 0, blendWidth: 1, axis: 'x' },
+    manifold: { kind: 'identity', radius: 15, scale: 1.4, axis: 'z' },
+    gpuAccelerate: false, stress: { preset: 'none', strength: 0.5, anisotropy: 1.6 },
+    hierarchical: { enabled: false, microType: 'diamond', frequency: 4, amplitude: 0.25 }, customFormula: '',
+    ...over,
+  });
+  /** 截出脚本里的映射块（manifold_kind = … 到 mesh.points = P / K2R，含首尾行） */
+  const blockOf = (script) => {
+    const lines = script.split('\n');
+    const a = lines.findIndex((l) => l.startsWith('manifold_kind = '));
+    const b = lines.findIndex((l, i) => i > a && l.trim().startsWith('mesh.points = P / K2R'));
+    if (a < 0 || b < 0) throw new Error('脚本映射块定位失败（script-exporter.ts 结构变化？）');
+    return lines.slice(a, b + 1).join('\n');
+  };
+  const TAU = Math.PI * 2;
+  const PARAMS = [[1, 1], [2, 10], [3, 3]]; // [周期数 k, 总宽 mm]：自动总宽（= k）与显式总宽 10 mm
+  // cylinder/torus：radius 须大于域半宽（避免折叠，纯为对拍稳定）；界面状态不携带 tubeRatio，torus 管径系数恒为平台默认 0.4
+  const kinds = [
+    ['identity', (k) => ({ kind: 'identity', radius: 15 })],
+    ['poincare', (k) => ({ kind: 'poincare', radius: 12 })],
+    ['hyperbolic', (k) => ({ kind: 'hyperbolic', radius: 6 })],
+    ['cylinder', (k) => ({ kind: 'cylinder', radius: k === 1 ? 15 : 40 })],
+    ['torus', (k) => ({ kind: 'torus', radius: k === 1 ? 15 : 40 })],
+    ['metric', (k) => ({ kind: 'metric', radius: 15, scale: 1.4, axis: 'z' })],
+  ];
+  const N = 7; // 每轴采样数（含边界）→ 343 点
+  const work = join(tmpdir(), `tpms_manifold_audit_py_${process.pid}`);
+  mkdirSync(work, { recursive: true });
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  let pyError = null;
+  for (const [name, cfgOf] of kinds) {
+    let maxRel = 0, points = 0;
+    for (const [k, w] of PARAMS) {
+      const manifold = cfgOf(k);
+      const state = mkState({ cellSize: k, specimenSizeMm: w === k ? undefined : w, manifold });
+      const script = buildPythonScript(state);
+      if ((state.specimenSizeMm ?? state.cellSize) !== w) throw new Error('总宽口径变化：width_mm 应为显式总宽或周期数');
+      const pts = [];
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) for (let l = 0; l < N; l++) {
+        pts.push([-w / 2 + (w * i) / (N - 1), -w / 2 + (w * j) / (N - 1), -w / 2 + (w * l) / (N - 1)]);
+      }
+      const ptsFile = join(work, 'pts.txt'), resFile = join(work, 'res.txt'), harness = join(work, 'harness.py');
+      writeFileSync(ptsFile, pts.map((p) => p.map((v) => v.toExponential(16)).join(' ')).join('\n') + '\n');
+      writeFileSync(harness, [
+        'import numpy as np, types, sys',
+        `cell_size = ${k}`,
+        `width_mm = ${w}`,
+        'pts = np.loadtxt(sys.argv[1])',
+        'mesh = types.SimpleNamespace(points=pts.copy())',
+        blockOf(script),
+        "np.savetxt(sys.argv[2], np.asarray(mesh.points, dtype=float), fmt='%.15e')",
+        '',
+      ].join('\n'));
+      const r = spawnSync(py, [harness, ptsFile, resFile], { encoding: 'utf8', timeout: 120_000 });
+      if (r.status !== 0) { pyError = (r.stderr || r.stdout || String(r.error || '')).slice(0, 240); break; }
+      const got = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+      // 平台参考：wc = mm ÷ mmPerWc；mapPoint(kind, cfg, { half: π·k }, wc)；结果 × mmPerWc
+      const mmPerWc = w / (TAU * k);
+      const out = [0, 0, 0];
+      let maxAbs = 0, maxRef = 0;
+      pts.forEach((p, idx) => {
+        mapPoint(manifold.kind, manifold, { half: Math.PI * k }, p[0] / mmPerWc, p[1] / mmPerWc, p[2] / mmPerWc, out);
+        for (let a = 0; a < 3; a++) {
+          maxAbs = Math.max(maxAbs, Math.abs(out[a] * mmPerWc - got[idx][a]));
+          maxRef = Math.max(maxRef, Math.abs(out[a] * mmPerWc));
+        }
+      });
+      points += pts.length;
+      maxRel = Math.max(maxRel, maxAbs / (maxRef || 1));
+    }
+    if (pyError) { bad(`${name}：脚本映射块 = 平台（逐点对拍）`, `python 执行失败（需 python3 + numpy）：${pyError}`); continue; }
+    maxRel <= 1e-12
+      ? ok(`${name}：脚本映射块 = 平台（${PARAMS.length} 组周期数/总宽 × ${points} 点逐点对拍）`, `maxRel=${maxRel.toExponential(1)}`)
+      : bad(`${name}：脚本映射块 ≠ 平台`, `maxRel=${maxRel.toExponential(3)}（容差 1e-12）`);
+  }
+  rmSync(work, { recursive: true, force: true });
+  // MATLAB 脚本只实现径向族（poincare/hyperbolic）：口径须与 Python 一致。本门不执行 MATLAB（无解释器时仅源码钉）
+  const ml = buildMatlabScript(mkState({ cellSize: 2, specimenSizeMm: 10, manifold: { kind: 'poincare', radius: 12 } }));
+  const mlOk = ml.includes('K2R = 2 * pi * cell_size / width_mm;') && !/R0 = [^;\n]*\* K2R;/.test(ml) && (ml.match(/R0 = 12;/g) ?? []).length === 2;
+  mlOk
+    ? ok('MATLAB 脚本径向族口径同 Python（K2R = 2π·k/width_mm、R0 = radius 原值；源码钉）')
+    : bad('MATLAB 脚本径向族口径与平台不一致', 'K2R / R0 写法回退');
+}
+
 console.log(`\n== RESULT: ${pass} PASS / ${fail} FAIL ==`);
-  if (pass < 14) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 14（恒真/集体跳过防护，2026-09-04 审查纳管）'); process.exit(1); }
+  if (pass < 21) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 21（恒真/集体跳过防护，2026-09-04 审查纳管；2026-12-21 补 G 段 6 条）'); process.exit(1); }
 process.exit(fail ? 1 : 0);

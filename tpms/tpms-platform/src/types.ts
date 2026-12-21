@@ -201,6 +201,8 @@ export interface WorkerResponse {
   rawIndexSolidFraction?: number;
   /** 网格是否闭合（统一绕向时的边配对：开放边 0 且非流形边 0）；false 时体积只是估计，不得当作已验收的闭合实体体积 */
   meshClosed?: boolean;
+  /** 本结果表面积/包络/固相体积所用的 wc→mm 因子（外部容器 = domain.scale/π；内建容器 = effectiveMmFactor）——导出必须用同一因子 */
+  mmPerWc?: number;
   /** 非流形边数（鞍点掐捏残留），供采样定理警示 */
   nmEdgeCount?: number;
   /**
@@ -217,6 +219,59 @@ export interface WorkerResponse {
   };
   buildTimeMs: number;
   error?: string;
+}
+
+/**
+ * 【2026-12-20 第三轮 T2】几何帧来源登记（随缓存条目保存，命中时逐项核对）。
+ * tier：产出该帧的档位，数值越大越正式——同设计的低档结果不得覆盖已生效的高档帧；
+ * isoSource：analytic = 解析求根 iso*；secant = 同 R 一步割线校正后的 iso；
+ * none = 体素二分 / 渐变 / 混合 / 外部容器等非 exact 路径（不进入割线校正）。
+ */
+export type FrameTier = 'preview' | 'l2' | 'hd' | 'export';
+export type IsoSource = 'analytic' | 'secant' | 'none';
+/** 精确校正记录：attempted 是否派发过校正；improved 校正帧是否胜出；reason 选择原因 */
+export type CorrectionRecord = { attempted: boolean; improved?: boolean; reason: string };
+export interface FrameMeta {
+  /** 实际构建分辨率 */
+  resolution: number;
+  tier: FrameTier;
+  isoSource: IsoSource;
+  correction?: CorrectionRecord | null;
+}
+
+/**
+ * 【2026-12-20 第三轮 T3】已应用到画面的帧的完整登记（来源 + 观测量）。
+ * 界面读数与导出快照都从这一份记录取数，不再各自读散落的全局变量；由 main.ts 的 presentFrame 一次写齐。
+ */
+export interface AppliedFrame {
+  designSig: string;
+  requestKey: string;
+  resolution: number;
+  tier: FrameTier;
+  /** 实际使用的 iso（Worker 回报的 isoUsed） */
+  iso: number;
+  isoSource: IsoSource;
+  correction: CorrectionRecord | null;
+  /** 网格是否闭合；false 时体积类读数只是估计 */
+  meshClosed: boolean | null;
+  porosityEstimate: number;
+  meshSolidFraction: number | null;
+  vertCount: number;
+  triCount: number;
+  /** 以下 mm 口径指标所用的 wc→mm 因子 */
+  mmPerWc: number | null;
+  surfaceArea: number | null;
+  envelopeVolume: number | null;
+  /** 非流形边数（采样定理警示）；缓存恢复 / 水平集帧可为 null */
+  nmEdgeCount: number | null;
+}
+
+/** 落到画面 / 存入缓存的规范几何数组（wc 域） */
+export interface FrameGeometry {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  colors?: Float32Array | null;
 }
 
 /** buildSurface 参数 */
@@ -272,10 +327,16 @@ export interface BuildParams {
   /**
    * 【C5】容器封闭体积（归一化 phys 域，computeMeshSDF.volumePhys 散度定理）。
    * 孔隙率/Sv 分母的唯一定义源（容器口径专项 2026-09-13）：meshSdf 激活时必填，
-   * mm³ = containerVolumePhys × (periods/2)³——AABB 盒对非充满容器失真可达 30pp+。
+   * mm³ = containerVolumePhys × containerMmPerPhys³（AABB 盒对非充满容器失真可达 30pp+）。
    * buildSurface 对缺失/非法值 fail-closed（不回退盒体积）。
    */
   containerVolumePhys?: number;
+  /**
+   * 【2026-12-20 第三轮】容器原始尺度：mm/phys（= computeMeshSDF 的 domain.scale，最长轴半宽/0.95）。
+   * meshSdf 激活时必填：面积、包络、固相体积一律按「容器 mm/wc = 该值 / π」换算（wc = phys × π），
+   * 与「1 period = 1 mm」及显式总宽 mmPerWc 无关。buildSurface 对缺失/非有限/非正值 fail-closed。
+   */
+  containerMmPerPhys?: number;
   /**
    * 【v3.0 阶段 II】周期性 RVE 模式（PBC-Ready）：wrapped 场索引 + 跨平面裁剪 +
    * 缝合边精确配对（v_right − v_left = (L,0,0)），输出可三维无缝平铺的单胞网格。
