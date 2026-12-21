@@ -204,6 +204,9 @@ rmSync(stlPath, { force: true });
   let jv = null;
   try { jv = JSON.parse(rv.stdout); } catch { /* 忽略 */ }
   rv.status === 0 && jv?.verdict === 'pass' && jv?.attempts?.at(-1)?.checks?.water_tightness?.pass === true
+    && jv.rounds === jv.attempts.length && jv.resolutionUsed === jv.attempts.at(-1).resolution
+    && jv.attempts.every((a, i) => a.round === i + 1 && Number.isFinite(a.iso))
+    && jv.attempts.at(-1).checks.physics_range?.pass === true
     ? ok('verify 好方案 PASS（钻石 R96，升档闭环）') : bad('verify 好方案', (rv.stderr || '').slice(-80));
   const dBad = join(tmpdir(), `tpms_selftest_vfy_bad_${process.pid}.json`);
   writeFileSync(dBad, JSON.stringify({ type: 'gyroid', porosity: 1.5 }));

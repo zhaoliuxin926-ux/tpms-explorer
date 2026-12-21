@@ -62,7 +62,7 @@ Reproduce (GLM Coding Plan subscription — the Anthropic-compatible channel, se
 - **Printability audit** (v9.1): overhang area statistics (α = arccos(−N·b) industrial convention) + deterministic Fibonacci-sphere build-orientation search. Measured: TPMS lattices are near-isotropic — orientation gain ≈ ±1 pp, a quantitative basis for leaving support control to the slicer.
 - **Direct implicit slicing** (v9.0+): scan-line interval method → SVG layer paths + **CLI Common-Layer-Interface** industrial format (hatch-volume fidelity ≤0.1 %), container clipping included.
 - **AI-friendly**: a deterministic CLI (`tpms/agent/`) with machine-readable JSON output and an agentic roadmap ([ROADMAP](tpms/agent/ROADMAP.md)) — the LLM never writes numbers, the gates decide. 43-case real-model regression (glm-5.3-flash 43/43 ×2 rounds, n=2, not claimed deterministic; 6/6 endpoint×model matrix on record).
-- **One-source dual-target Electron desktop (v1.4+)**: prebundled core (`tpms-core.bundle.mjs`) for **offline zero-dependency runs** (~150 ms cold start); Windows **NSIS installer + portable `.zip`**; custom icon · window state memory · drag/double-click `.tpmsproj` open · **local high-res CLI engine** past the browser 128 cap; sandboxed `contextIsolation` + `sandbox` white-list IPC. See [QUICKSTART](docs/QUICKSTART.md) and [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md).
+- **One-source dual-target Electron desktop (source preview; build locally)**: prebundled core (`tpms-core.bundle.mjs`) for **offline zero-dependency runs** (~150 ms cold start); Windows **NSIS installer + portable `.zip`**; custom icon · window state memory · drag/double-click `.tpmsproj` open · **local high-res CLI engine** past the browser 128 cap; sandboxed `contextIsolation` + `sandbox` white-list IPC. See [QUICKSTART](docs/QUICKSTART.md) and [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md).
 - **Bone-scaffold research loop**: morphometry pore/wall histograms (P50 + 300–800 μm band) · gradient/hybrid CLI pass-through with fail-closed guards · one-click FEA/CFD case packs · Gmsh QC · multi-curve ISO 13314 comparison, plus a **3-minute scenario wizard** and **T4 measured calibration bands** (ABAQUS EXPL + COMSOL/OpenFOAM dual fluid anchors) on the UI.
 
 ## Quick start
@@ -121,7 +121,7 @@ node tpms/agent/sync-publish.mjs --check          # blog paste-sources not drift
 
 # Full geometry cross-check (includes R48–R128 probes, ~5–10 min)
 node tpms/agent/schema_check.mjs                  # 113 assertions (guard baseline 98)
-cd tpms/tpms-platform && npm run test:all   # 50/50 gates, ~6–10 min
+cd tpms/tpms-platform && npm run test:all   # 50 gates; see Actions for actual status
 ```
 
 Every gate carries a minimum guard (assertion count or case count, depending on the gate; summary-line formats vary), so silently skipping assertions fails the build. See [docs/LEARNING_PATH.md](docs/LEARNING_PATH.md) for the guided path from "what is a minimal surface?" to research-grade workflows, and [docs/WORKFLOW_GUIDE.md](docs/WORKFLOW_GUIDE.md) (37 chapters) for AM/CFD/CAE practice.

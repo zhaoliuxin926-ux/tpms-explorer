@@ -95,5 +95,14 @@ console.log('D. 同号不变性（无额外零面机理；clip 裁剪激活区�
   check(`采样 ${sampled} 点同号违反 ${violated}（须 0）`, sampled > 500 && violated === 0);
 }
 
+console.log('E. 生产分区场使用各族自己的默认权重');
+{
+  const field = core.buildRegionField('gyroid', 'diamond', 0.55, 0.15, 3, 96);
+  // 纯内区，度规点 (-π/8, 0, π/4)：独立解析值为正；漏第四项时为负。
+  const expect = Math.cos(3 * Math.PI / 8);
+  const actual = field(-1 / 24, 0, 1 / 12);
+  check(`内区 Diamond 第四项保留（actual=${actual.toFixed(6)}）`, Math.abs(actual - expect) < 1e-12);
+}
+
 console.log(`\n== RESULT: ${pass} PASS / ${fail} FAIL ==`);
 process.exit(fail ? 1 : 0);

@@ -84,7 +84,7 @@ try {
   });
   await page.waitForTimeout(600);
   await page.evaluate(() => document.getElementById('rg-gen')?.click());
-  await page.waitForFunction(() => (document.getElementById('rg-status')?.textContent || '').includes('实测孔隙率'), { timeout: 90000 });
+  await page.waitForFunction(() => (document.getElementById('rg-status')?.textContent || '').includes('实测孔隙率'), undefined, { timeout: 90000 });
   const stC = await page.evaluate(() => document.getElementById('rg-status')?.textContent || '');
   /实测孔隙率\s[\d.]+%/.test(stC) ? ok(`C Schwarz P 生成预览 → ${stC.match(/✓[^—]+/)?.[0] ?? ''}`) : bad('C 生成流程', stC.slice(0, 80));
   // 渲染几何非空（stats 面板三角计数 > 0；格式如 "192.4k"，兼容 k 后缀）
@@ -110,7 +110,7 @@ try {
   fname.includes('radial-grad') && fname.endsWith('.stl')
     ? ok(`E HD STL 导出（${fname}）`)
     : bad('E 导出文件名', fname);
-  await page.waitForFunction(() => (document.getElementById('rg-status')?.textContent || '').includes('STL 已导出'), { timeout: 120000 });
+  await page.waitForFunction(() => (document.getElementById('rg-status')?.textContent || '').includes('STL 已导出'), undefined, { timeout: 120000 });
 } catch (e) {
   bad('浏览器流程异常', e instanceof Error ? e.message.slice(0, 120) : String(e));
 } finally {

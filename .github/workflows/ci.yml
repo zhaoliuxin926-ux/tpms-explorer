@@ -120,6 +120,13 @@ jobs:
       # 弃用 `| tee`：GH bash 自带 -e -o pipefail，长输出下 tee 偶发 EPIPE 会让全绿套件
       # 被判 exit 1（2026-09-24~28 连续四天随机平台假红实录，macOS #216 日志 45/45 全绿
       # 但步骤 exit 1 实锤）。输出直落文件 + 完整日志进 artifact + 尾部内联展示。
+      - name: Reproducible scenario and export contract smoke tests
+        if: runner.os == 'Linux'
+        run: |
+          node tpms/.verify/scenario_contract_check.mjs
+          node tpms/.verify/wizard_card_check.mjs
+          node tpms/.verify/delivery_consistency_check.mjs
+
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform
         # Windows 2 核 runner 上 4 路 Chromium 并发争抢拖慢 run_all（CI #520 撞 60m 门超时）→ 限 2
@@ -131,6 +138,9 @@ jobs:
           npm run test:all > "ci_gates_${{ matrix.os }}.log" 2>&1
           code=$?
           set -e
+          if [ "$code" -ne 0 ]; then
+            grep -E -B 2 -A 3 "✗|\[ERR\]|GUARD FAIL|TimeoutError|Error:|门超时" "ci_gates_${{ matrix.os }}.log" | tail -n 160 || true
+          fi
           tail -n 60 "ci_gates_${{ matrix.os }}.log"
           exit $code
 

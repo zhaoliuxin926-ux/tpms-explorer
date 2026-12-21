@@ -42,6 +42,7 @@ export function buildCoreEntryCode(platformRoot = PLATFORM) {
     `export { forchheimerTwoPoint } from ${JSON.stringify(join(p, 'src/physics/forchheimer.ts'))};`,
     `export { marchingTetrahedra } from ${JSON.stringify(join(p, 'src/geometry/marching-tetrahedra.ts'))};`,
     `export { radialGradTransform, schwarzPPhase, radialGradThresholdAt } from ${JSON.stringify(join(p, 'src/core/radial-grad.ts'))};`,
+    `export { buildRegionField, buildRegionMesh } from ${JSON.stringify(join(p, 'src/geometry/region-mesh.ts'))};`,
     `export { regionWeight } from ${JSON.stringify(join(p, 'src/core/region-grad.ts'))};`,
     `export { buildCaseFiles } from ${JSON.stringify(join(p, 'src/export/openfoam-case-template.ts'))};`,
     `export { buildAbaqusInp } from ${JSON.stringify(join(p, 'src/export/abaqus-inp-exporter.ts'))};`,

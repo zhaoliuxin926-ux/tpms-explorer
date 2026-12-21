@@ -224,7 +224,7 @@
      "design": {
       "type": "string",
       "pattern": "^(?!\\.{1,2}$)(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll])(?:\\.|$))[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$",
-      "description": "设计方案 JSON 文件路径（单段安全文件名，约束同 out——防路径穿越读）。JSON 字段：type/porosity/material 必填（枚举同 tpms_mesh/tpms_estimate）；resolution(48~128,默认64)/periods(1~12,默认6)/container/mode/tolerance(0<t≤0.2,默认0.01)/nominalStrain(0<ε≤0.2,默认0.05)/specimenSizeMm(默认=periods，1 period=1mm 约定)/out(输出前缀) 可选。参数越界在参数层结构化拒绝。。注意：仅当用户明确给出设计 JSON 文件名时才调用本工具；从自然语言参数新建设计请改用 tpms_mesh，design 绝不臆造。"
+      "description": "设计方案 JSON 文件路径（单段安全文件名，约束同 out——防路径穿越读）。JSON 字段：type/porosity/material 必填（枚举同 tpms_mesh/tpms_estimate）；resolution(48~128,默认64)/periods(1~12,默认6)/container/mode/tolerance(0<t≤0.2，显式设置时网格孔隙率超差拒绝交付；省略时 1pp 为参考线)/nominalStrain(0<ε≤0.2,默认0.05)/specimenSizeMm(默认=periods，1 period=1mm 约定)/out(输出前缀) 可选。参数越界在参数层结构化拒绝。。注意：仅当用户明确给出设计 JSON 文件名时才调用本工具；从自然语言参数新建设计请改用 tpms_mesh，design 绝不臆造。"
      }
     }
    }
