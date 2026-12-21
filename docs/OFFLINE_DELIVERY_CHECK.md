@@ -154,7 +154,7 @@ node <仓库路径>/tpms/agent/check-delivery.mjs --report gyroid-g60-reference.
 
 **无法从包内还原的信息**：
 
-- `platform` 版本号区分不了修复前后（修复前后同为 v1.3.0），只能以工具结果为准。
+- `platform` 版本号：v1.3.0 的包区分不了修复前后（修复前后同为 v1.3.0），只能以工具结果为准；v1.4.0 起导出的包写 `TPMS Explorer v1.4.0`，可与修复前的包区分。
 - 旧包的 `sizeContract.convention` 不记录总宽是手填还是推荐链写入，还原不了当时的操作路径。
 - 本节只针对 Web 交付包。CLI `scenario` 交付件不经过这条界面构建路径，本轮回归没有发现同类问题；历史仿真数据与论文数值不在本轮实证范围内，不作推断。
 

@@ -620,12 +620,12 @@ function toLegacy(report) {
     const a = analyzeStl(stl);
     const porosity = 1 - Math.abs(a.signedVolume) / (envelope ?? periods ** 3);
     const stlName = `tpms-${type}-p${pct}-solid_network.stl`;
-    const design = { format: 'tpms-design/1.0', platform: 'TPMS Explorer v1.3.0', savedAt: '2026-12-20T00:00:00.000Z', state: {
+    const design = { format: 'tpms-design/1.0', platform: 'TPMS Explorer v1.4.0', savedAt: '2026-12-20T00:00:00.000Z', state: {
       type, model: 'surface', structureMode: 'solid_network', containerShape: 'cube', porosity: pct, cellSize: periods, material: 'tc4', endplateMm: 0,
       isoGrad: { enabled: false }, hybrid: { enabled: false }, manifold: { kind: 'identity' }, stress: { preset: 'none' }, hierarchical: { enabled: false }, customFormula: '', ...state }, ...designPatch };
     const designBuf = Buffer.from(JSON.stringify(design, null, 2));
     const manifest = {
-      format: 'tpms-delivery/1.0', platform: 'TPMS Explorer v1.3.0', savedAt: '2026-12-20T00:00:00.000Z',
+      format: 'tpms-delivery/1.0', platform: 'TPMS Explorer v1.4.0', savedAt: '2026-12-20T00:00:00.000Z',
       sizeContract: { totalWidthMm: periods, periods, cellSizeMm: 1, convention: 'UI「1 周期=1mm」', ...size },
       ...(container ? { container } : {}),
       meshAudit: { openEdges: 0, nonManifoldEdges: 0, degenTris: 0, note: '交付门=与 CLI 同口径，任一非零不交付（此包已通过）' },

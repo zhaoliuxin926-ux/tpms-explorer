@@ -288,7 +288,7 @@ await page.screenshot({ path: path.join(SHOTS, '03-desktop-hires-toolchain.png')
 const writeProj = await page.evaluate(async () => {
   const design = {
     format: 'tpms-design/1.0',
-    platform: 'TPMS Explorer v1.3.0',
+    platform: 'TPMS Explorer v1.4.0',
     savedAt: new Date().toISOString(),
     formula: '',
     state: { type: 'diamond', porosity: 70, cellSize: 4, structureMode: 'solid_network', material: 'tc4', model: 'surface' },
