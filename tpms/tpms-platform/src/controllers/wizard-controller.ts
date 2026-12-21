@@ -19,6 +19,8 @@ export interface WizardDeps {
   applyCandidate(patch: AppStatePatch): void;
   /** 关闭向导遮罩并触发交付包导出（handleExport('pkg')，不挡 #block-card） */
   exportPackage(): void;
+  /** 当前容器形状（候选写回不改动容器；导出门矩阵只按立方体实测，水密预判须按容器判定） */
+  containerShape(): string;
   flashToast(msg: string): void;
 }
 
@@ -296,13 +298,19 @@ function renderStep(ws: WizardState, body: HTMLElement, deps: WizardDeps): void 
           const actualK = String(patch.cellSize ?? 3);
           const matrix = getExportGateMatrix();
           const fam = matrix.families[String(sel.point.type)];
-          const passes = fam?.passByK[actualK] === true || fam?.passAllK === true;
+          // 【2026-12-20 适用范围】导出门矩阵只按立方体容器实测。圆柱容器是否通过水密门取决于等值面与网格的
+          // 对齐（界面口径实测 gyroid k=1–5、目标 50–95% 共 135 组仅 2 组可导出），无法按矩阵预判——
+          // 不得按矩阵判“通过”，如实提示以实际导出时的水密审计为准
+          const cylinder = deps.containerShape() === 'cylinder';
+          const passes = !cylinder && (fam?.passByK[actualK] === true || fam?.passAllK === true);
           ws.watertightOk = passes;
-          ws.watertightNote = passes
+          ws.watertightNote = cylinder
+            ? '水密预判：圆柱容器不适用导出门矩阵——是否通过取决于等值面与网格的对齐，绝大多数参数会被水密门拦截（实测 Gyroid 135 组仅 2 组可导出）；以实际导出时的水密审计为准'
+            : passes
             ? `水密预判：${sel.point.type} k=${actualK} 在导出门矩阵实测通过（${matrix.generatedAt}，RES_CAP_HD=${matrix.resCapHd}）`
             : `水密预判：${sel.point.type} k=${actualK} 未通过导出门矩阵（${matrix.generatedAt} 实测）`;
           if (!passes) {
-            ws.recLines = buildExportBlockRecommendations({ type: String(sel.point.type), cellSize: Number(actualK) });
+            ws.recLines = buildExportBlockRecommendations({ type: String(sel.point.type), cellSize: Number(actualK), containerShape: deps.containerShape() });
           }
         } else {
           ws.watertightNote = '未选定候选，无法做矩阵水密预判';

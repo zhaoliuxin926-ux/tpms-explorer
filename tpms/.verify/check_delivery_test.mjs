@@ -715,7 +715,7 @@ function toLegacy(report) {
     assert.equal(j.facts.design.sizeMm, null);
     assert.equal(j.counts.fail, 0);
   });
-  check('E6b 圆柱容器交付包：工具明确标为未支持（平台浏览器端导不出、无真包可验证）→ 退出 4，不按立方体口径下结论', () => {
+  check('E6b 圆柱容器交付包：工具明确标为未支持（本工具未实现圆柱口径核对）→ 退出 4，不按立方体口径下结论', () => {
     const p = packageParts({ stl: stlOf('cyl'), state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder' } });
     expectZip(save('圆柱包', buildStoredZip(membersOf(p))), 4, [['zip.design_vs_manifest', 'pass'], ['zip.scope', 'unsupported', /圆柱容器/], ['stl.size', 'unsupported'], ['stl.porosity_disclosure', 'unsupported'], ['zip.metrics_claim', 'unsupported']]);
   });

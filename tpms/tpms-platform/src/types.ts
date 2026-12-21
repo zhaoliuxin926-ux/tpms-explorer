@@ -191,8 +191,16 @@ export interface WorkerResponse {
   surfaceArea?: number;
   envelopeVolume?: number;
   svRatio?: number;
-  /** 网格实测固相体积分数（发散定理），与 porosityEstimate（公式格子 MC）独立 */
+  /**
+   * 网格实测固相体积分数（发散定理体积 ÷ 包络），与 porosityEstimate 的公式格子 MC 口径独立。
+   * 未钳制的实测比值：有效闭合实体落在 (0,1)；越界即网格/单位异常的可见信号
+   * （porosityEstimate 另钳到 [0,1]，下游不得用本值直接当概率消费而不判范围）。
+   */
   meshSolidFraction?: number;
+  /** 原始索引流（未统一绕向）的固相体积分数——披露用；与 meshSolidFraction 的差即定向偏差 */
+  rawIndexSolidFraction?: number;
+  /** 网格是否闭合（统一绕向时的边配对：开放边 0 且非流形边 0）；false 时体积只是估计，不得当作已验收的闭合实体体积 */
+  meshClosed?: boolean;
   /** 非流形边数（鞍点掐捏残留），供采样定理警示 */
   nmEdgeCount?: number;
   /**

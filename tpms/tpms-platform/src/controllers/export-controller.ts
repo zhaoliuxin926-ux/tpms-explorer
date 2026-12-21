@@ -382,6 +382,7 @@ export async function ensureExportGradeGeometry(s: AppState, overrideR?: number)
       faceCount: res.triCount,
       porosityEstimate: res.porosityEstimate,
       meshSolidFraction: res.meshSolidFraction ?? null,
+      meshClosed: res.meshClosed,
       isoUsed: res.isoUsed,
       surfaceArea: res.surfaceArea,
       envelopeVolume: res.envelopeVolume,
@@ -573,7 +574,15 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
       }
     }
     if (bad(a7)) {
-      const msg = `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产。可换族/降单元密度，或经 CLI mesh --resolution 96+ 导出；自定义公式可降低频率`;
+      // 【2026-12-20 适用范围】导出门矩阵只按立方体容器实测。圆柱容器的非流形边来自容器壁折痕（掐捏边），
+      // 是否出现取决于等值面与网格的对齐，随分辨率不单调、不收敛（界面口径实测 gyroid k=1–5、目标 50–95%
+      // 共 135 组仅 k=2 的 2 组可导出）：拦截卡按圆柱给专项说明，不套用立方体矩阵的换族/降周期建议。
+      // “降低单元密度并重试”保留（降周期对圆柱有时有效）；本机 CLI 动作不提供（CLI 在 R96–R128 对圆柱
+      // 实测全部未过，可产档是 R64 / R80）。
+      const isCylinder = s.containerShape === 'cylinder';
+      const msg = isCylinder
+        ? `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——圆柱容器在容器壁折痕处产生非流形边（掐捏边），是否出现取决于等值面与网格的对齐，随分辨率不单调、不收敛；本设计在界面导出分辨率档未通过`
+        : `已阻止导出：网格未通过水密审计（开放边=${a7.openEdges} 非流形边=${a7.nonManifoldEdges} 退化面=${a7.degenTris}）——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产。可换族/降单元密度，或经 CLI mesh --resolution 96+ 导出；自定义公式可降低频率`;
       // 拦截三段式卡片（批次二 · Gemini §2 设计落地）：原因绯红→推荐琥珀→行动段；持久可行动（toast TTL 1.5s 对长拦截消息不可靠）
       // 推荐文案由 export-gate-matrix.json 实测矩阵与 RES_CAP_HD 程序化派生（队列第 4 项收口）；
       // k6_tolerance_table 与 UI 周期域 1-5 不相交（滑块/NL 钳制/schema 均 ≤5）不入运行时——2026-11-21 重估定案
@@ -581,6 +590,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         type: s.type,
         cellSize: s.cellSize,
         labelOf: (t) => LABEL[t] ?? t,
+        containerShape: s.containerShape,
       });
       const canStep = s.cellSize > 1;
       const actions: Array<{ label: string; run: () => void; disabled?: boolean }> = [{
@@ -601,7 +611,8 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
       }];
       // Desktop 专属突破：浏览器 RES_CAP_HD=128 帽内不可产时，经 IPC 调仓库 CLI
       // 在 96–128 档重建并写入工程目录 exports/（Web 行为保持不变，不破坏 fix_check B6）。
-      if (isDesktop()) {
+      // 圆柱容器不走本机 CLI：CLI 在 R96–R128 对圆柱实测全部未过（可产档是 R64 / R80），该动作对圆柱无效。
+      if (isDesktop() && !isCylinder) {
         actions.push({
           label: '本机高清引擎导出（CLI R96–R128）',
           run: () => {
@@ -652,7 +663,9 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
       }
       showBlockCard({
         title: '导出已拦截',
-        reason: `网格未通过水密审计——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产`,
+        reason: isCylinder
+          ? '网格未通过水密审计——圆柱容器在容器壁折痕处产生非流形边（掐捏边），随分辨率不单调、不收敛；本设计在界面导出分辨率档未通过'
+          : `网格未通过水密审计——该设计在导出分辨率档（含 ${EXPORT_ESCALATE_PER_PERIOD} 格/周期升档重试，≤${RES_CAP_HD}）网格表示不可靠；与 CLI 同口径拒产`,
         metrics: [['开放边', String(a7.openEdges)], ['非流形边', String(a7.nonManifoldEdges)], ['退化面', String(a7.degenTris)]],
         recommendations: recs,
         actions,
@@ -950,7 +963,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
             convention: meshCont
               ? '外部 STL 容器口径：几何随容器原文件毫米尺度（meshCont.scale）'
               : s.specimenSizeMm != null
-                ? `UI 显式总宽：总宽=${effWidthMm(s)} mm，单胞=总宽÷周期=${(effWidthMm(s) / s.cellSize).toFixed(3)} mm（Pareto/逆设计采用自动写入）`
+                ? `UI 显式总宽：总宽=${effWidthMm(s)} mm，单胞=总宽÷周期=${(effWidthMm(s) / s.cellSize).toFixed(3)} mm（Pareto 候选、逆设计最优解与场景向导采用时写入：周期数 × 单胞 mm；界面亦可手动填写）`
                 : 'UI「1 周期=1mm」：总宽=周期数 mm，单胞恒 1mm（派生=总宽÷周期）；「结构参数→试样总宽」可设任意总宽',
           },
           meshAudit: { openEdges: aPkg.openEdges, nonManifoldEdges: aPkg.nonManifoldEdges, degenTris: aPkg.degenTris, note: '交付门=与 CLI 同口径，任一非零不交付（此包已通过）' },

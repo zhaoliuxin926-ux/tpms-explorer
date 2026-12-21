@@ -45,14 +45,33 @@ export function getExportGateMatrix(): ExportGateMatrix {
 /**
  * 基于实测导出门矩阵（export-gate-matrix.json）与 RES_CAP_HD
  * 程序化生成导出拦截卡片的恢复建议，替代静态硬编码家族与周期上限。
+ *
+ * 适用范围（2026-12-20）：导出门矩阵只按立方体容器实测。圆柱容器的非流形边来自容器壁与骨架面的折痕
+ * （掐捏边：每条边 4 个入射三角，集中在侧壁附近），是否出现取决于等值面与网格的对齐，随分辨率不单调、
+ * 不收敛——只有个别参数能通过水密门且无法按矩阵预判，故圆柱不套用矩阵的换族 / 降周期建议。
  */
 export function buildExportBlockRecommendations(opts: {
   type: string;
   cellSize: number;
   labelOf?: (type: string) => string;
+  /** 容器形状；缺省 = 立方体（矩阵口径）。'cylinder' 返回圆柱容器的专项说明 */
+  containerShape?: string;
 }): string[] {
-  const { type, cellSize, labelOf = (t) => t } = opts;
+  const { type, cellSize, labelOf = (t) => t, containerShape = 'cube' } = opts;
   const { families, fullPassTypes, generatedAt, periods } = MATRIX;
+
+  if (containerShape === 'cylinder') {
+    const cyl = families[type];
+    const cylPassK = cyl ? periods.filter((k) => cyl.passByK[String(k)] === true) : [];
+    const cubeStatus = !cyl ? '无实测记录'
+      : cyl.passAllK ? '全周期可产'
+        : cylPassK.length ? `k=${cylPassK.join(',')} 可产` : '全部周期未通过';
+    return [
+      '圆柱容器：非流形边来自容器壁与骨架面的折痕（掐捏边），是否出现取决于等值面与网格的对齐，随分辨率不单调、不收敛——换族、降周期、提高分辨率都不保证通过',
+      `导出门矩阵（${generatedAt}）只按立方体容器实测，不适用于圆柱容器；${labelOf(type)} 在立方体容器下${cubeStatus}`,
+      '圆柱容器只有个别参数能通过水密门（实测 Gyroid 仅 k=2 的个别孔隙率可导出）；需要稳定可交付的网格时请把容器改为立方体后导出（口径随之改变：包络为 L³，而非圆柱的 πL³/4）',
+    ];
+  }
 
   const kKey = String(cellSize);
   const sameKCandidates = sortByPreference(

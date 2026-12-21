@@ -10,6 +10,8 @@ export interface GeoCacheEntry {
   /** Worker-side observables needed to restore stats on a cache hit. */
   porosityEstimate: number;
   meshSolidFraction: number | null;
+  /** 网格是否闭合（统一绕向时的边配对）；false 时 meshSolidFraction 只是估计 */
+  meshClosed?: boolean;
   isoUsed: number;
   surfaceArea?: number;
   envelopeVolume?: number;

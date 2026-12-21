@@ -189,17 +189,20 @@ function solveExactPorosity(core, type, pf, R, buildOnce, isoGrad = null, correc
   _lcg = 0x9e3779b9; // 每次求解重置种子：确定性
   const { iso, slope, band } = solveIsoAnalytic(core, type, pf, W, isoGrad);
   const [bLo, bHi] = band ?? [-1.6, 1.6];
+  // 割线校正的反馈量走 core.correctionFeedback（2026-12-20）：闭合网格用统一绕向后的体积（与导出 STL
+  // 同源），非闭合网格保持定向前口径——后者的体积不可信、基线结局是不交付，不因口径切换改写（否则
+  // lidinoid/dg R48 会由拒产变为交付偏离目标 6–16pp 的网格、dd R48 由可产变拒产）
   let cur = iso;
   let res = buildOnce(cur);
-  let est = res.porosityEstimate;
+  let est = core.correctionFeedback(res);
   const trace = [{ iso: cur, est }];
   if (Math.abs(est - pf) > correctionThreshold && Number.isFinite(slope) && Math.abs(slope) > 1e-6) {
     let next = cur + (pf - est) / slope;
     next = Math.max(bLo, Math.min(bHi, next - cur > 0.35 ? cur + 0.35 : next < cur - 0.35 ? cur - 0.35 : next));
     const res2 = buildOnce(next);
     // 低分辨率下网格损耗因子随 iso 漂移，割线可能过冲——变差则回退直出
-    if (Math.abs(res2.porosityEstimate - pf) < Math.abs(est - pf)) {
-      res = res2; est = res2.porosityEstimate;
+    if (Math.abs(core.correctionFeedback(res2) - pf) < Math.abs(est - pf)) {
+      res = res2; est = core.correctionFeedback(res2);
       trace.push({ iso: next, est });
       cur = next;
     }
@@ -1549,19 +1552,27 @@ function cmdScenario(a, json) {
   const audit = core.auditMeshIndices(res.positions, res.indices);
   const watertight = audit.openEdges === 0 && audit.nonManifoldEdges === 0 && audit.degenTris === 0;
   if (!watertight) {
-    console.error(`✗ scenario 水密门未过：开放边=${audit.openEdges} 非流形边=${audit.nonManifoldEdges} 退化面=${audit.degenTris} —— 该 (曲面, 孔隙率, 容器) 组合在 R=${resolution} 下网格表示不可靠，建议提高 resolution`);
+    // 2026-12-20 S4：圆柱容器的非流形边来自容器壁折痕（掐捏边），是否出现取决于等值面与网格的对齐，
+    // 随分辨率不单调、不收敛（实测 gyroid k=1–3、R=48–128 仅 k=2 的个别档通过）——不宜再笼统建议
+    // “提高分辨率”（暗示单调收敛），改为如实说明并指出可换分辨率逐档尝试
+    console.error(`✗ scenario 水密门未过：开放边=${audit.openEdges} 非流形边=${audit.nonManifoldEdges} 退化面=${audit.degenTris} —— ${
+      container === 'cylinder'
+        ? '圆柱容器的非流形边来自容器壁折痕（掐捏边），是否出现取决于等值面与网格的对齐，随分辨率不单调、不收敛（本参数在当前分辨率未过）；可换分辨率逐档尝试（是否通过以水密门为准），或改用立方体容器'
+        : `该 (曲面, 孔隙率, 容器) 组合在 R=${resolution} 下网格表示不可靠，建议提高 resolution`}`);
     process.exit(3);
   }
   // ── 网格实测孔隙率以导出 STL 的闭合体积为准（2026-12-19 交付验收批）──
-  // surface-nets 的 porosityEstimate 在导出器全局定向传播之前按发散定理求体积；原始索引流含少量
-  // 绕向不一致三角时（实测 R48 各族 0~0.5% 三角，iwp 偏 0.34pp）它不等于交付 STL 的真实孔隙率。
-  // 验收门与报告一律用 STL 真值；定向前的值仅作求解器内部信号披露（割线校正仍以其为反馈）。
+  // 【2026-12-20 定向口径】surface-nets 的 porosityEstimate 现取统一绕向后的体积（与导出器共用
+  // geometry/mesh-orientation.ts），原始索引流（未统一绕向）的比值另以 rawIndexSolidFraction 披露——
+  // 原始索引流含绕向不一致三角时（实测 R48 各族 0~0.5% 三角，iwp 偏 0.34pp）两者不等。
+  // 验收门与报告一律用 STL 真值；定向前的值仅作披露，割线校正的反馈量已是统一绕向后的值。
   // 尺寸契约单一真源（2026-10-24 审查 #1）：总宽 specimenSizeMm 基准——STL 与 INP 同消费
   // wcToMmFactorByWidth；默认 specimenSizeMm=periods 时与旧 wcToMmFactor(periods) 逐位一致
   const scale = core.wcToMmFactorByWidth(specimenSizeMm);
   const stlBuf = core.buildBinarySTL(res.positions, res.indices, scale, res.normals);
   const envelopeMm3 = container === 'cylinder' ? Math.PI * specimenSizeMm ** 3 / 4 : specimenSizeMm ** 3;
-  const preOrientationPorosity = res.porosityEstimate;
+  const preOrientationPorosity = Number.isFinite(res.rawIndexSolidFraction)
+    ? Math.max(0, Math.min(1, 1 - res.rawIndexSolidFraction)) : null;
   const meshPorosity = Math.max(0, Math.min(1, 1 - stlClosedVolume(stlBuf) / envelopeMm3));
   const isoUsed = solved.isoUsed;
   const deviation = Math.abs(meshPorosity - pf);
@@ -1665,7 +1676,7 @@ function cmdScenario(a, json) {
     `- 等值常数 iso = ${isoUsed.toFixed(6)}（exact 解析求根 + ${solved.trace.length} 轮网格实测校正）`,
     `- 网格实测孔隙率 **${(meshPorosity * 100).toFixed(2)}%**（导出 STL 闭合体积口径，目标偏差 ${(Math.abs(meshPorosity - pf) * 100).toFixed(2)}pp）`,
     ...(Number.isFinite(preOrientationPorosity) && Math.abs(preOrientationPorosity - meshPorosity) >= 1e-4
-      ? [`- 求解器内部测量（全局定向前的索引流发散体积）为 ${(preOrientationPorosity * 100).toFixed(2)}%，与 STL 真值差 ${((preOrientationPorosity - meshPorosity) * 100).toFixed(3)}pp——仅用作割线校正的反馈信号，不参与验收`] : []),
+      ? [`- 全局定向前的索引流测量（未统一绕向的网格发散体积）为 ${(preOrientationPorosity * 100).toFixed(2)}%，与 STL 真值差 ${((preOrientationPorosity - meshPorosity) * 100).toFixed(3)}pp；求解器内部读数已改用统一绕向后的体积，此值仅作定向偏差披露，不参与校正与验收`] : []),
     `- 孔隙率验收：${(tolerance * 100).toFixed(3)}pp（${enforced ? '显式硬门' : '默认参考线，非硬门'}），${porosityAcceptance.pass ? '达标' : '超差，仍交付'}`,
     `- 水密三硬指标：开放边 ${audit.openEdges} / 非流形边 ${audit.nonManifoldEdges} / 退化面 ${audit.degenTris}（全零通过）`,
     `- 顶点 ${res.vertCount} / 三角 ${res.triCount}`,

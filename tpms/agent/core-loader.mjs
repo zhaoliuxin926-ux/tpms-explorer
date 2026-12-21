@@ -26,12 +26,15 @@ export function buildCoreEntryCode(platformRoot = PLATFORM) {
   const p = platformRoot;
   return [
     `export { getTpmsFunction, getDefaultWeights } from ${JSON.stringify(join(p, 'src/core/tpms-functions.ts'))};`,
-    `export { porAnalytic, solveIsoAnalytic, secantCorrectPorosity, resetPorosityRng, fieldRange } from ${JSON.stringify(join(p, 'src/core/porosity-solver.ts'))};`,
+    `export { porAnalytic, solveIsoAnalytic, secantCorrectPorosity, correctionFeedback, resetPorosityRng, fieldRange } from ${JSON.stringify(join(p, 'src/core/porosity-solver.ts'))};`,
     `export { gibsonAshby, plateauStress, getAnisotropy, BASE_MODULUS, BASE_YIELD_STRENGTH } from ${JSON.stringify(join(p, 'src/physics/gibson-ashby.ts'))};`,
     `export { buildSurface } from ${JSON.stringify(join(p, 'src/geometry/surface-nets.ts'))};`,
+    // 【2026-12-20 尺度一致性批】统一绕向纯几何模块 + 物理指标（尺度矩阵/交付验收回归直接消费）
+    `export { orientSurface } from ${JSON.stringify(join(p, 'src/geometry/mesh-orientation.ts'))};`,
+    `export { computePhysicsMetrics } from ${JSON.stringify(join(p, 'src/physics/gibson-ashby.ts'))};`,
     `export { buildPeriodicSurface } from ${JSON.stringify(join(p, 'src/geometry/periodic-surface.ts'))};`,
     `export { globalBufferPool } from ${JSON.stringify(join(p, 'src/geometry/buffer-pool.ts'))};`,
-    `export { wcToMmFactor, wcToMmFactorByWidth } from ${JSON.stringify(join(p, 'src/core/units.ts'))};`,
+    `export { wcToMmFactor, wcToMmFactorByWidth, effectiveMmFactor } from ${JSON.stringify(join(p, 'src/core/units.ts'))};`,
     `export { auditMeshIndices } from ${JSON.stringify(join(p, 'src/core/mesh-audit.ts'))};`,
     `export { computeMeshSDF, checkMesh, parseSTL, closestPtTriangle } from ` + JSON.stringify(join(p, 'src/geometry/mesh-container.ts')) + `;
   export { buildBinarySTL } from ${JSON.stringify(join(p, 'src/export/stl-exporter.ts'))};`,

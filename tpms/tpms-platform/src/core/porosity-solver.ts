@@ -162,6 +162,26 @@ export function solveIsoAnalytic(
   return result;
 }
 
+/** 割线校正可消费的网格实测：porosityEstimate 为统一绕向后的体积口径；meshClosed / rawIndexSolidFraction 见 surface-nets */
+export interface CorrectionFeedbackSource {
+  porosityEstimate: number;
+  meshClosed?: boolean;
+  rawIndexSolidFraction?: number;
+}
+
+/**
+ * 割线校正的反馈量（2026-12-20 定向口径，CLI / 主线程 / secantCorrectPorosity 共用一份规则）：
+ *  - 闭合网格（开放边、非流形边全零）：统一绕向后的体积——与导出 STL 同源；
+ *  - 非闭合网格：保持定向前口径（原始索引流），与修复前逐位一致。这类网格的体积本身不可信，基线结局是
+ *    不交付；若一律改用定向后口径，薄壁自触族（lidinoid / dg R48）会由拒产变成交付偏离目标 6–16pp 的
+ *    网格、dd R48 由可产变拒产（schema_check 四条行为钉翻转实测）。正式显示与导出复核不经本函数。
+ */
+export function correctionFeedback(r: CorrectionFeedbackSource): number {
+  return r.meshClosed === false && Number.isFinite(r.rawIndexSolidFraction)
+    ? Math.max(0, Math.min(1, 1 - (r.rawIndexSolidFraction as number)))
+    : r.porosityEstimate;
+}
+
 /**
  * 网格割线校正：buildOnce(iso) → 实测 → 斜率一步；变差则回退。
  * 调用方负责在最终 iso 上再 build 一次（或复用 improved 结果）。
@@ -171,13 +191,13 @@ export function secantCorrectPorosity(
   target: number,
   initialIso: number,
   slope: number,
-  buildOnce: (iso: number) => { porosityEstimate: number },
+  buildOnce: (iso: number) => CorrectionFeedbackSource,
   W: number[] | readonly number[] = [1, 1, 1, 1],
 ): { iso: number; porosityEstimate: number; improved: boolean; trace: { iso: number; est: number }[] } {
   resetPorosityRng();
   let cur = initialIso;
   const res = buildOnce(cur);
-  let est = res.porosityEstimate;
+  let est = correctionFeedback(res);
   const trace = [{ iso: cur, est }];
   if (Math.abs(est - target) > 0.005 && Number.isFinite(slope) && Math.abs(slope) > 1e-6) {
     // 钳制域与求根域同源（C1：按族场值域而非硬编码 ±1.6）
@@ -185,8 +205,8 @@ export function secantCorrectPorosity(
     let next = cur + (target - est) / slope;
     next = Math.max(bLo, Math.min(bHi, next - cur > 0.35 ? cur + 0.35 : next < cur - 0.35 ? cur - 0.35 : next));
     const res2 = buildOnce(next);
-    if (Math.abs(res2.porosityEstimate - target) < Math.abs(est - target)) {
-      est = res2.porosityEstimate;
+    if (Math.abs(correctionFeedback(res2) - target) < Math.abs(est - target)) {
+      est = correctionFeedback(res2);
       trace.push({ iso: next, est });
       cur = next;
       return { iso: cur, porosityEstimate: est, improved: true, trace };

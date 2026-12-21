@@ -128,3 +128,7 @@ node tpms/agent/sync-publish.mjs --check
 - 完整能力与互斥约束：`docs/WORKFLOW_GUIDE.md`
 - 物理试样与 ISO 13314：`PHYSICAL_TESTING_PROTOCOL.md`
 - 贡献与 issue 剧本：`CONTRIBUTING.md`
+
+## 可复现验收
+
+从固定设计输入出发，用 [Gyroid 60% 参考样件](GYROID_G60_REFERENCE.md) 复核孔隙率、三轴 STL 尺寸及交付文件哈希。

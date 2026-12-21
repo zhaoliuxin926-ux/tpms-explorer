@@ -32,7 +32,7 @@ import { analyzeSection, analyzeIslands3D, isSolidAt, type SectionAnalysisParams
 import { mapGeometry } from './core/manifold-mapping';
 import type { PhysicsMetrics } from './types';
 import { getTpmsFunction, TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
-import { solveIsoAnalytic } from './core/porosity-solver';
+import { solveIsoAnalytic, correctionFeedback } from './core/porosity-solver';
 import { analyzeHierarchical } from './core/hierarchical-functions';
 import { computeCrush, computeModal } from './physics/impact-energy';
 import { downloadBlob, downloadText } from './export/download';
@@ -551,6 +551,7 @@ bindWizard({
       void handleExport('pkg');
     }
   },
+  containerShape: () => getState().containerShape,
   flashToast,
 });
 bindTierChrome();
@@ -2822,9 +2823,11 @@ function onWorkerResult(res: WorkerResponse): void {
     if (fix.stateSig !== undefined && fix.stateSig !== geometryStateKey(current)) {
       // 状态已变：跳过校正（新状态的 rebuild 自带新 fix）
     } else {
-    const err = res.porosityEstimate - fix.target;
+    // 反馈量规则与 CLI / secantCorrectPorosity 共用 correctionFeedback（闭合网格=统一绕向后体积，非闭合=定向前口径）
+    const feedback = correctionFeedback(res);
+    const err = feedback - fix.target;
     if (Math.abs(err) > 0.005 && Number.isFinite(fix.slope) && Math.abs(fix.slope) > 1e-6) {
-      let next = fix.iso + (fix.target - res.porosityEstimate) / fix.slope;
+      let next = fix.iso + (fix.target - feedback) / fix.slope;
       // 钳制域与求根域同源（C1：族场值域自适应，非硬编码 ±1.6）
       const bLo = fix.band ? fix.band[0] : -1.6;
       const bHi = fix.band ? fix.band[1] : 1.6;
@@ -2891,6 +2894,7 @@ function onWorkerResult(res: WorkerResponse): void {
     faceCount: res.triCount,
     porosityEstimate: res.porosityEstimate,
     meshSolidFraction: res.meshSolidFraction ?? null,
+    meshClosed: res.meshClosed,
     isoUsed: res.isoUsed,
     surfaceArea: res.surfaceArea,
     envelopeVolume: res.envelopeVolume,

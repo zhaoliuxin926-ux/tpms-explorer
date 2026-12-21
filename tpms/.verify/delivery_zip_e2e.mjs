@@ -3,14 +3,16 @@
 // 与 delivery_consistency_check.mjs 并列、互不替代：那边保留“独立读包 + 哈希期间改孔隙率取消下载”的回归，
 // 这边只验证“真实下载的包 → 新工具”的链路；合成 ZIP 的结构用例在 check_delivery_test.mjs（S6）。
 //   A 默认包（总宽 = 周期数）   → 工具退出 0
-//   B 显式总宽 10 mm / 4 周期   → 几何按 10 mm 判定通过；清单物理指标被 zip.metrics_claim 拒绝（退出 3）
-//                                【已知平台缺陷钉】UI 显式总宽≠周期数时，物理指标按失真的网格孔隙率计算
-//                                （main.ts 用 res.porosityEstimate 算 computePhysicsMetrics）。平台修复后本例会失败，
-//                                届时把 B 的期望改为“退出 0”。
+//   B 显式总宽 10 mm / 4 周期   → 修复后（2026-12-20 尺度一致性批）：几何按 10 mm 判定、清单 E*/Es 与几何一致，退出 0
+//                                【历史】修复前 UI 显式总宽≠周期数时物理指标按失真的网格孔隙率计算，zip.metrics_claim 拒绝（退出 3）。
+//   B2 由 B 派生的错误指标负例（只把清单 E*/Es 换成旧换算错值；封装/CRC/摘要链保持有效；非浏览器产出）
+//                                → 退出 3，且失败项精确为 zip.metrics_claim。不依赖任何历史目录，旧错误包的拒绝能力由此钉住。
 //   C 由 A、B 两个真实包派生的矛盾包（换入另一版 design.json，CRC 与清单摘要同步更新；非浏览器产出）
 //                                → zip.design_vs_manifest 拒绝（退出 3）
-// 圆柱容器不在本测试范围：平台浏览器端对圆柱容器的水密审计不过、导出被交付门拦截，拿不到真包。
+// 圆柱容器不在本测试范围：本任务书场景（Gyroid、目标 75%、k=1–3）的界面导出被水密门拦截，拿不到真包；
+// 界面在个别参数下能导出圆柱容器（实测 Gyroid k=2、目标 60% / 82%），但 check-delivery 对圆柱包尚未支持（退出 4）。
 // 依赖：tpms/.verify/node_modules/playwright 与本机 Chrome（TPMS_CHROME_PATH 或默认安装路径 / channel）。
+// 部署物：默认 docs/platform；TPMS_E2E_DEPLOY=<目录> 指定隔离构建（同步前验证）。
 // 缺浏览器或 Playwright → 退出 2（阻塞，不得记为通过）。
 // 留证：TPMS_ZIP_E2E_KEEP=<目录> 时保存下载的包、派生样本、工具 JSON 输出与 summary.json。
 import assert from 'node:assert/strict';
@@ -24,9 +26,11 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildStoredZip, readLocalEntries } from './stored_zip_fixture.mjs';
+import { E_LAW_FEA } from '../agent/delivery-check/zip.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TOOL = path.resolve(here, '../agent/check-delivery.mjs');
+const DEPLOY = process.env.TPMS_E2E_DEPLOY ? path.resolve(process.env.TPMS_E2E_DEPLOY) : path.join(here, '../../docs/platform');
 const keepDir = process.env.TPMS_ZIP_E2E_KEEP ? path.resolve(process.env.TPMS_ZIP_E2E_KEEP) : null;
 const work = keepDir ?? mkdtempSync(path.join(tmpdir(), 'tpms-zip-e2e-'));
 if (keepDir) mkdirSync(keepDir, { recursive: true });
@@ -42,7 +46,7 @@ await once(reservation, 'listening');
 const port = reservation.address().port;
 await new Promise((resolve) => reservation.close(resolve));
 const base = 'http://127.0.0.1:' + port;
-const server = spawn(process.execPath, [path.join(here, 'static-server.mjs'), String(port), path.join(here, '../../docs/platform')], { stdio: 'ignore', windowsHide: true });
+const server = spawn(process.execPath, [path.join(here, 'static-server.mjs'), String(port), DEPLOY], { stdio: 'ignore', windowsHide: true });
 const chrome = process.env.TPMS_CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined);
 const launchArgs = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
 let browser;
@@ -101,7 +105,7 @@ try {
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Number((document.querySelector('#stat-tris')?.textContent || '').replace(/[^\d.]/g, '')) > 0, undefined, { timeout: 60_000 });
   summary.browser = { version: browser.version(), userAgent: await page.evaluate(() => navigator.userAgent), executable: chrome ?? 'channel: chrome', args: launchArgs };
-  summary.export = { entry: '.xm-item[data-export="pkg"]（交付包）', viewport: '1280x800', page: base + '/', deploy: 'docs/platform 现有导出物（本轮未重建）' };
+  summary.export = { entry: '.xm-item[data-export="pkg"]（交付包）', viewport: '1280x800', page: base + '/', deploy: DEPLOY };
   const downloadPkg = async (tag) => {
     const waiting = page.waitForEvent('download', { timeout: 180_000 });
     await page.locator('.xm-item[data-export="pkg"]').evaluate((el) => el.click());
@@ -148,18 +152,58 @@ try {
     B = await downloadPkg('B-explicit10mm-k4');
     return `界面读数（三角 / 顶点 / 孔隙率 / E）${ui.stats}`;
   });
-  await run('B1 显式总宽≠周期数：几何按清单总宽 10 mm 判定通过（未按 4 周期推断）；清单 E*/Es 被 zip.metrics_claim 拒绝，退出 3', () => {
+  // 按 FEA 标定幂律由孔隙率正算相对模量（与工具 impliedPorosity 互为反函数）
+  const forwardE = (type, porosity) => { const f = E_LAW_FEA[type]; return f.C1 * Math.pow(f.map[0] * Math.pow(1 - porosity, f.map[1]), f.n); };
+  let manifestB = null;
+  await run('B1 显式总宽≠周期数（修复后）：工具退出 0、全部检查 pass；几何按清单总宽 10 mm，清单 E*/Es 可由包内 STL 复算', () => {
     assert.ok(B, 'B 包未下载');
     const b = runTool(B.file, 'B-explicit10mm-k4');
-    assert.deepEqual(failedIds(b.json), ['zip.metrics_claim']);
-    assert.equal(b.status, 3);
+    assert.deepEqual(failedIds(b.json), []);
+    assert.equal(b.status, 0);
+    assert.equal(b.json.exitCode, 0);
     const d = b.json.facts.design;
     assert.deepEqual([d.periods, d.explicitWidth, d.sizeMm, d.cellSizeMm], [4, 10, 10, 2.5]);
     assert.equal(byId(b.json)['stl.size'].status, 'pass');
     assert.ok(b.json.facts.stl.spans.every((s) => Math.abs(s - 10) <= 0.2), `跨度 ${b.json.facts.stl.spans}`);
     const mc = b.json.facts.metricsClaim;
-    assert.ok(mc.impliedPorosity > 0.95 && Math.abs(mc.stlPorosity - 0.75) < 0.02, `缺陷签名不符（隐含 ${mc.impliedPorosity} / 实测 ${mc.stlPorosity}）：可能下载早于重建完成`);
-    return `跨度 ${b.json.facts.stl.spans.map((s) => s.toFixed(4)).join('/')} mm；清单 E*/Es=${mc.gibsonAshbyE.toExponential(3)} 隐含孔隙率 ${(mc.impliedPorosity * 100).toFixed(3)}% vs STL 实测 ${(mc.stlPorosity * 100).toFixed(3)}%`;
+    assert.equal(byId(b.json)['zip.metrics_claim'].status, 'pass', byId(b.json)['zip.metrics_claim'].reason ?? '');
+    assert.ok(Math.abs(mc.stlPorosity - 0.75) < 0.02, `STL 实测 ${(mc.stlPorosity * 100).toFixed(3)}% 偏离目标 75%`);
+    assert.ok(Math.abs(mc.devPp) <= 1.0, `隐含孔隙率与 STL 实测差 ${mc.devPp.toFixed(4)} pp`);
+    assert.ok(mc.gibsonAshbyE > 0 && mc.gibsonAshbyE < 1, `E*/Es=${mc.gibsonAshbyE}`);
+    // 按包内 STL 实测孔隙率独立复算相对模量，须与清单一致
+    const rebuilt = forwardE('gyroid', mc.stlPorosity);
+    assert.ok(Math.abs(mc.gibsonAshbyE / rebuilt - 1) <= 2e-3, `清单 E*/Es ${mc.gibsonAshbyE} vs 按 STL 复算 ${rebuilt}`);
+    const eb = readLocalEntries(readFileSync(B.file));
+    manifestB = JSON.parse(eb.get('manifest.json').toString('utf8'));
+    return `跨度 ${b.json.facts.stl.spans.map((s) => s.toFixed(4)).join('/')} mm；STL 孔隙率 ${(mc.stlPorosity * 100).toFixed(4)}%；清单 E*/Es=${mc.gibsonAshbyE.toExponential(6)}（按 STL 复算 ${rebuilt.toExponential(6)}），隐含孔隙率差 ${mc.devPp.toFixed(4)} pp`;
+  });
+
+  await run('B2 错误指标负例（由新 B 派生，不依赖旧目录）：只把清单 E*/Es 换成旧换算错值 ⇒ 退出 3，失败项精确为 zip.metrics_claim', () => {
+    assert.ok(B && manifestB, '需要真实 B 包');
+    const eb = readLocalEntries(readFileSync(B.file));
+    const stlName = manifestB.files.find((f) => f.name.endsWith('.stl')).name;
+    const pStl = runTool(B.file, 'B-explicit10mm-k4').json.facts.metricsClaim.stlPorosity;
+    // 修复前的错误换算：固相体积用 legacy 因子、包络用显式总宽 ⇒ 固相比被放大 (周期数/总宽)³ 再截断到 1
+    const [k, L] = [manifestB.sizeContract.periods, manifestB.sizeContract.totalWidthMm];
+    const legacySolid = Math.min(1, (1 - pStl) * (k / L) ** 3);
+    const legacyPorosity = Math.max(0, Math.min(1, 1 - legacySolid));
+    const wrongE = forwardE('gyroid', legacyPorosity);
+    const m2 = JSON.parse(JSON.stringify(manifestB));
+    m2.modelProvenance.metrics.gibsonAshbyE = wrongE;
+    const file = path.join(work, 'B2-derived-legacy-metrics.zip');
+    writeFileSync(file, buildStoredZip([
+      { name: 'design.json', data: Buffer.from(eb.get('design.json')) },
+      { name: stlName, data: Buffer.from(eb.get(stlName)) },
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(m2, null, 2)) },
+    ]));
+    const x = runTool(file, 'B2-derived-legacy-metrics');
+    assert.deepEqual(failedIds(x.json), ['zip.metrics_claim']);
+    assert.equal(x.status, 3);
+    for (const id of ['zip.crc', 'zip.manifest', 'zip.design_vs_manifest', 'stl.size', 'stl.topology']) {
+      assert.equal(byId(x.json)[id].status, 'pass', `${id}: ${byId(x.json)[id].reason ?? ''}`);
+    }
+    const mc = x.json.facts.metricsClaim;
+    return `旧换算孔隙率 ${(legacyPorosity * 100).toFixed(3)}% → E*/Es ${wrongE.toExponential(3)}；隐含 ${(mc.impliedPorosity * 100).toFixed(3)}% vs STL ${(mc.stlPorosity * 100).toFixed(3)}%（差 ${mc.devPp.toFixed(3)} pp）；其余检查全 pass`;
   });
 
   // ── C：由两个真实包派生的矛盾包（非浏览器产出）──

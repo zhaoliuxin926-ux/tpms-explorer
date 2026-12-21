@@ -64,8 +64,13 @@ export function generateBibTeX(state: AppState, metrics: PhysicsMetrics | null, 
   const doiLine = doi ? `  doi = {https://doi.org/${doi}},\n` : '';
   const url = shareUrl ?? window.location.href;
 
+  // 单胞物理尺寸 mm = 总宽 ÷ 周期数（显式总宽优先；自动 = 1 period = 1 mm）。
+  // 此前把周期数直接当 mm 写进标题：显式总宽 10 mm / 4 周期写成 “Cell Size 4 mm”（实为 2.5 mm），
+  // 自动模式 3 周期写成 “Cell Size 3 mm”（实为 1 mm）——2026-12-20 尺度一致性批更正，周期数另注。
+  const cellMm = (state.specimenSizeMm ?? state.cellSize) / state.cellSize;
+  const cellText = Number.isInteger(cellMm) ? String(cellMm) : String(+cellMm.toFixed(3));
   const title = escapeBibText(
-    `TPMS ${state.type} Scaffold: Porosity ${state.porosity}% | Cell Size ${state.cellSize} mm`
+    `TPMS ${state.type} Scaffold: Porosity ${state.porosity}% | Cell Size ${cellText} mm (${state.cellSize} periods)`
   );
 
   // 指标段仅在 metrics 可用时输出，避免 "Sv=undefined" 进入引用

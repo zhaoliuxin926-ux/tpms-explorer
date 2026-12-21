@@ -302,7 +302,9 @@ export function checkZip(zipReal) {
   if (manifest && !state) scope.push('设计文件缺失或无法解析——尺寸与孔隙率的核对基准无法确定');
   if (manifest && sc.totalWidthMm === null) scope.push('外部 STL 容器（sizeContract.totalWidthMm 为空，总宽与单胞无法按周期推断）');
   if (state) {
-    if (state.containerShape === 'cylinder') scope.push('圆柱容器交付包（平台浏览器端导出被水密交付门拦截，本工具没有真包可验证，未支持）');
+    // 2026-12-20 更正：平台并非一律导不出圆柱容器（界面口径实测 Gyroid 135 组参数中 2 组可导出），
+    // 未支持的原因是本工具尚未实现圆柱口径核对（直径 / 高度 / πL³/4 分母）
+    if (state.containerShape === 'cylinder') scope.push('圆柱容器交付包（本工具尚未实现圆柱口径核对：直径 / 高度 / πL³/4 分母；平台仅在个别参数下能导出圆柱容器）');
     else if (state.containerShape === 'mesh') { if (sc.totalWidthMm !== null) scope.push('外部 STL 容器（清单却给出总宽，字段矛盾）'); }
     else if (state.containerShape !== 'cube') scope.push(`容器 ${JSON.stringify(state.containerShape)}`);
     if (num(state.endplateMm) && state.endplateMm > 0) scope.push(`实心端板 ${state.endplateMm} mm（STL 含端板，孔隙率与尺寸口径不同）`);

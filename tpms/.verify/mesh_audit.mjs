@@ -308,6 +308,21 @@ const recOk = matrix.resCapHd === RES_CAP_HD
 if (!recOk) pass = false;
 console.log(`${recOk ? 'PASS' : 'FAIL'}  export_gate_recs_contract`);
 
+// 【2026-12-20 适用范围】导出门矩阵只按立方体容器实测：圆柱容器不得套用“换族/降周期/走 CLI”矩阵建议
+// （圆柱的非流形边来自容器壁折痕，是否出现取决于等值面与网格对齐，随分辨率不单调、不收敛——只有个别参数可导出）
+const cylGyroid = buildExportBlockRecommendations({ type: 'gyroid', cellSize: 3, containerShape: 'cylinder' });
+const cylFcks = buildExportBlockRecommendations({ type: 'fcks', cellSize: 3, containerShape: 'cylinder', labelOf: (t) => t.toUpperCase() });
+const cylDefault = buildExportBlockRecommendations({ type: 'gyroid', cellSize: 3, containerShape: 'cube' });
+const cylOk = cylGyroid.length === 3
+  && cylGyroid[0].includes('随分辨率不单调、不收敛')
+  && cylGyroid[2].includes('πL³/4')
+  && cylGyroid[1].includes(matrix.generatedAt) && cylGyroid[1].includes('只按立方体容器实测') && cylGyroid[1].includes('gyroid 在立方体容器下全周期可产')
+  && cylFcks[1].includes('FCKS 在立方体容器下全部周期未通过')
+  && cylGyroid.every((r) => !/^换族：/.test(r) && !/^降周期/.test(r) && !r.includes('mesh --resolution'))
+  && cylDefault[0].includes('换族：');
+if (!cylOk) pass = false;
+console.log(`${cylOk ? 'PASS' : 'FAIL'}  export_gate_recs_cylinder_scope`);
+
 if (process.argv.includes('--json')) {
   const idx = process.argv.indexOf('--json');
   writeFileSync(process.argv[idx + 1], JSON.stringify(results, null, 2));

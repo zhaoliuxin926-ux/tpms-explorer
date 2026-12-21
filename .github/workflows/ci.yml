@@ -120,12 +120,23 @@ jobs:
       # 弃用 `| tee`：GH bash 自带 -e -o pipefail，长输出下 tee 偶发 EPIPE 会让全绿套件
       # 被判 exit 1（2026-09-24~28 连续四天随机平台假红实录，macOS #216 日志 45/45 全绿
       # 但步骤 exit 1 实锤）。输出直落文件 + 完整日志进 artifact + 尾部内联展示。
+      # 【2026-12-20 显式尺寸与交付一致性批】后四行为独立专项，不进 run_ci_suite 的 SCHEDULE（主套件门数不变）：
+      #   check_delivery_test  交付验收工具故障注入 + 场景报告力学语义（纯 Node）
+      #   delivery_zip_e2e     真实浏览器下载的交付包 → check-delivery --zip（含显式总宽≠周期数的新包与错误指标负例）
+      #   scale_consistency    尺度一致性矩阵：CI 只跑代表性子集 TPMS_SCALE_QUICK=1（R48）；
+      #                        本地完整矩阵不带该变量（R48+R96，约 5 分钟/18 核，可加 TPMS_SCALE_CSV=<路径> 导出）
+      #   scale_ui_e2e         显式总宽的界面链路（缓存命中/导出重建/下载期改参取消/推荐链写回）
+      # 两个浏览器专项跑在本步之前的 CI 本地构建副本 docs/platform 上（默认部署物；TPMS_E2E_DEPLOY 可改指隔离构建）。
       - name: Reproducible scenario and export contract smoke tests
         if: runner.os == 'Linux'
         run: |
           node tpms/.verify/scenario_contract_check.mjs
           node tpms/.verify/wizard_card_check.mjs
           node tpms/.verify/delivery_consistency_check.mjs
+          node tpms/.verify/check_delivery_test.mjs
+          node tpms/.verify/delivery_zip_e2e.mjs
+          TPMS_SCALE_QUICK=1 node tpms/.verify/scale_consistency_check.mjs
+          node tpms/.verify/scale_ui_e2e.mjs
 
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform
