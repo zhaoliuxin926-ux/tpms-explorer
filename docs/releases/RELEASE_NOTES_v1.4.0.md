@@ -21,6 +21,7 @@
 - **同一设计的读数不一致**：JSON、BibTeX 与配图各取各的画面帧；割线校正按返回的 R 登记、却调低清档重建，迟到的低清帧还会覆盖高清帧。现在由 `BuildBinding` 登记帧来源，全部正式格式消费同一份正式导出快照（`formalSnapshot`）。
 - **周期 RVE 在外部容器下的尺度**：此前恒按周期数口径导出，现在取生效的 mm/wc。
 - **Python / MATLAB 重建脚本的非欧度规映射**：此前与平台不一致（偏差可达映射后尺寸的 17%–330%），现在与平台同口径，`manifold_audit` 新增逐点对拍段。
+- **驾驶舱水平集模拟的桥请求超时**：此前 60 s，慢机器上演化尚未跑完就报「桥请求 simulate 超时」；`levelset` 模式改用单请求默认超时 180 s，其余模式不变。
 
 ## 行为变更与已知边界
 
@@ -31,7 +32,7 @@
 
 ## 门禁
 
-- `run_ci_suite.mjs` 仍为 50 门。以下门禁登记在 `ci.yml` 的 Linux 专项步骤，不进 SCHEDULE：`scale_consistency_check`、`scale_ui_e2e`、`mesh_container_units_check`（49 项）、`build_binding_e2e`（13 例）、`export_snapshot_e2e`（14 例）、`check_delivery_test`（78 项）、`delivery_zip_e2e`（8 例）。
+- `run_ci_suite.mjs` 仍为 50 门。以下门禁登记在 `ci.yml` 的 Linux 专项步骤，不进 SCHEDULE：`scenario_contract_check`、`wizard_card_check`、`delivery_consistency_check`、`scale_consistency_check`、`scale_ui_e2e`、`mesh_container_units_check`（49 项）、`build_binding_e2e`（13 例）、`export_snapshot_e2e`（14 例）、`check_delivery_test`（78 项）、`delivery_zip_e2e`（8 例）。
 - 断言数：`agent_selftest` 61→65；`manifold_audit` 14→21（新增段需 python3 + numpy）；`industrial_export_audit` 24→25；`gcode_slicer_audit` 37→38。
 - Windows（Node 25）与 Linux（Node 22）的构建产物逐字节相同（37 个部署文件）。
 

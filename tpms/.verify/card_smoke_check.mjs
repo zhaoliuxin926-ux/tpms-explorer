@@ -196,7 +196,8 @@ try {
     return a === b && a.length > 0;
   }, null, { timeout: 120000, polling: 4000 }).catch(() => {});
   await clickBtn('btn-ls-evolve');
-  await page.waitForFunction(() => /累计演化.*柔度/.test(document.getElementById('ls-result')?.textContent || ''), null, { timeout: 240000, polling: 3000 }).catch(() => {});
+  // 预算 600 s（2026-12-21 重标定：十步演化在 GitHub Windows 托管机上两次跑满旧预算 240 s 仍未出读数，本机远快于此）
+  await page.waitForFunction(() => /累计演化.*柔度/.test(document.getElementById('ls-result')?.textContent || ''), null, { timeout: 600000, polling: 3000 }).catch(() => {});
   const lsNote = await readNote('ls-result');
   (/累计演化 \d+ 步：单位载荷柔度 [\d.e+]+/.test(lsNote))
     ? ok('I 水平集演化柔度读数')

@@ -1415,7 +1415,9 @@ async function runSimulateFlow(mode: BridgeSimulateMode, fromChat = false): Prom
   }
 
   try {
-    const r = await bridge.request('simulate', { mode }, 60_000);
+    // levelset 是体素 FEM + Darcy 的多步演化（工位机 ~22 s；GitHub Windows 托管机实测 152 s）：60 s 会在慢机器上
+    // 误报超时（工程壳里的计算照常跑完），改用单请求默认超时 180 s（BRIDGE.REQ_TIMEOUT_MS）；其余模式 60 s 不变
+    const r = await bridge.request('simulate', { mode }, mode === 'levelset' ? 180_000 : 60_000);
     if (r.state) applyStageState(r.state);
     if (!r.ok || !r.data) {
       if (tag) tag.textContent = `${mode} 失败`;
