@@ -1,5 +1,67 @@
 # progress — 当前任务进度
 
+> ## 🔖 新会话开工指引（2026-12-21 v1.4.0 升版批·未做的继续完成）
+>
+> - **本批状态**：完成。三轮 + 补做批的全部改动已按轮次拆成提交并推到分支 **`release/v1.4.0`**（未并入 main、未开 PR、未打 tag、未发布）；产品号在树内升到 **v1.4.0**（`docs/releases/RELEASE_NOTES_v1.4.0.md` 是草案）。交工单同第三轮目录 `working/zcode-round3/7573408aaefa16f11e2/HANDOFF.md` 的 §14（同目录 `STATE.md`「v1.4.0 升版批」含 5 条返工记录、`samples/t4j/`、`logs/t4j-*`）。
+> - **提交**（由旧到新）：`ca0e9ae` 12-15 交互打磨批 + 第一轮离线验收 → `fab800a` 第二轮尺寸一致性 → `9bab129` 第三轮 + 补做批 → `66fb8a4` 落地页首屏 → `a87fa87` v1.4.0 升版 → `4c0df61` Windows 慢 runner 超时重标定 → 末尾文档提交（`agent_memory/`、`plans/` 三份任务书）。中间三个是按快照还原的中间态，未单独跑回归。
+> - **远程 CI**：首跑 run 50780442459（`a87fa87`）macOS / ubuntu 50 / 50、Windows 48 / 50；第二次 run 50796024840（`4c0df61`）**三平台各 50 / 50**。**main 自己的 CI 自 2026-12-09 起连续 6 次失败**（最后一次全绿是 12-02 的 `ecb67af`；败因都是 Windows 作业的 `run_all` + `harness_ui_check`），把本分支并入 main 即一并解决。
+> - **回归**：终版树本机整套 50 / 50（1666 s）；WSL（Linux + Node 22.24.0）4 个浏览器门 + 6 条浏览器专项 10 / 10（Chrome 159 真机执行，`webgpu_parity` 121 断言含真执行）；Windows 与 Linux 构建 37 文件逐字节相同。
+> - **Windows 慢 runner 的结论（bugs.md 的 CI-2）**：水平集相关步骤在托管 Windows runner 上慢到本机的 7 倍以上（H4 152 s），同时撞破驾驶舱 `simulate` 桥请求 60 s、H4 150 s、`card_smoke` 水平集项 240 s；本机基线复测未变（H4 22.5 s、H5 14.2 s），代码没变慢。已重标定为 180 / 300 / 480 / 600 s，并修了产品侧那处过短的桥请求超时。没被证明的一点：第二次运行时 runner 自己快了约三分之一（套件 4267 s → 2776 s），新预算在首跑那种慢的 runner 上是否够用要看下一次慢跑。遗留待拍板：流水线逐候选验收仍是 60 s 桥请求；Windows 作业里两个重浏览器门并发。
+> - **四项算法方案已出、均未实施**（交工单 §14.6，等用户点选）：① 桁架族清单顶点数不符——焊接块并掉短边后没压缩 `positions`，留下不被引用的孤儿顶点（改法 A1，3–4 h）；② 壁面外凸——容器外节点被写成常数 `−1e-6`，交点落到壁外第一个格点，恰为 1 体素（改法 B1 写成 `−b`，2–4 h）；③ 圆柱曲面交界——一个 cell 里壁片与 TPMS 片共用一条边、4 面共边（改法 C1 推广焊接块，2–4 h）；④ 水平集初始场写死立方域（改法 D1，4–8 h）。**新发现**：内置圆柱容器下水平集同样没有裁剪（`main.ts:2407` / `:2493`），现有守卫只拦外部 STL 容器。
+> - **待拍板**：四项算法点哪几项；`release/v1.4.0` 何时并入 main、何时打 tag（功能别名 tag 定什么号）；CI-2 两条遗留；R3-1 默认值是否切到 `container`；R3-11；R3-6 行尾。
+> - **未清理**：WSL 家目录 `~/scratch/` 下 `tpms-linux-copy`（约 2.7 GB）、`browser-env`（Chrome deb 与解包、共享库，约 0.8 GB）、`node22-dist`（233 MB），可整目录删除。
+> - **本批教训**：①`working/` 下的临时副本不要用 `.md` 后缀——文档门扫全仓相对链接，这次重犯了第二轮已记的教训；②按轮次拆提交可以用「快照目录充当 `--work-tree` 做 `git add`」，只动索引不动工作树，但脚本要把「快照没收录」和「已删除」分开，并按仓库忽略规则剔除；③单平台 CI 红先查 main 自己最近几次运行——这次 Windows 红 main 已连红 6 次，与当批改动无关；④预算类失败先用本机基线复测证明代码没变慢，再按实测慢比重标定，产品侧过短的请求超时要一并修，并在失败时落证；⑤WSL 跑浏览器门：Chrome 官方 deb 解包到 scratch，每道门在用户命名空间里绑定挂载到 `/opt/google/chrome`（门禁写死 Playwright 的 `chrome` 通道），缺的共享库 `apt-get download` + `dpkg -x` 后经 `LD_LIBRARY_PATH` 提供；⑥在 `working/` 里 `cat >>` 追加过文件后，编辑工具要重新读一遍才能改。
+>
+> 以下为上一版指引（2026-12-21 补做批·完成未修与未验证）。其「未做」五项现状：远程三平台 CI、macOS、浏览器门在 Linux / Node 22 下、版本号、入库与提交拆分，均已由 v1.4.0 升版批处理；WSL scratch 残留未清理（又多了 `~/scratch/browser-env`）。
+>
+> ## 🔖 新会话开工指引（2026-12-21 补做批·完成未修与未验证）
+>
+> - **本批状态**：完成，未提交（未 add / commit / push / reset / stash / clean；前三轮未提交改动全部保留）。交工单同第三轮目录 `working/zcode-round3/7573408aaefa16f11e2/HANDOFF.md` 的 §13（同目录 `STATE.md`「补做批」含 11 条返工记录、`ACCEPTANCE.md` 附录 A、`samples/t4i/`、`logs/t4i-*`）。触发 = 第三轮交工后用户指令「完成未修与未验证」；开工前问过的四件事（版本号如何处理 / 是否解除提交推送禁令以跑远程 CI / 是否往 WSL 装 Node 与 Chromium / 桁架族 U8 与壁面离散外凸是否纳入）未获答复，按保守默认推进：版本号不动、不提交不推送、WSL 只用 scratch 目录、算法项不碰。
+> - **做了什么**：①CLI `--physical-scale periods|container`（`mesh --container-mesh --cfd-polyMesh` 与 `slice --container-mesh`；默认 `periods` 行为不变，`container` 时域全宽 = 2d、与同命令 STL 同尺度）；②离线验收工具 1.1.0 支持外部容器包与圆柱包（新增 `zip.container_trace` / `stl.cross_section` / `stl.porosity_manifest`；真包由退出 4 → 0，立方体包不变）；③外部容器下分享提示说明容器不随链接；④脚本导出（py / m）的非欧度规映射改为与平台同口径（此前 `K2R = 2π/width_mm` 且 `R0`、`half` 多乘因子，与平台逐点偏差达映射后尺寸的 17%–330%）；⑤STL / VTK 头注写明 `mm per wc=<值>`；⑥跨平台构建对拍与本机 WSL 的 Linux + Node 22 实跑。
+> - **回归**（终构建 `t4i-build-2`，部署物与测试版本一致；远程 CI 未跑）：专项两条链 26 门（两门修正测试代码后重跑通过）；整套 `run_ci_suite` **50 / 50**（27.7 分钟）、`run_all` 18 / 18；`manifold_audit` 21 / 0（新增脚本映射逐点对拍，需 python3 + numpy）、`matlab_script_smoke`（本机 MATLAB R2025a 真机）4 / 0、容器矩阵 49 / 0、G-code 审计 38 / 0、`check_delivery_test` 78 / 0、`delivery_zip_e2e` 8 / 0、正式导出快照 14 / 0、重建绑定 13 / 0、尺度界面 10 / 0 / 1 KNOWN、尺度矩阵 144 / 0、`schema_check` 122 / 0、`selftest` 65 / 0、`docs_consistency` 349 / 0；Windows（Node 25.2.1）与 Linux（Node 22.24.0，scratch 副本 `npm ci`）构建产物 37 文件逐字节相同；WSL 实跑 50 门中 46 个非浏览器门 + 4 个专项全部通过（不能代替远程 CI）。`git diff --check` 仍退出 2（`docs/platform/index.html` 4 行 CRLF 的 CR，待拍板 R3-6）。
+> - **待拍板**（bugs.md「第三轮」节）：R3-1 `--physical-scale` 的默认值是否切到 `container`；**R3-11（新增）**非欧度规映射的 `radius` 界面标 mm、平台实现按 wc；脚本导出几何的行为变更（自此与平台一致，旧脚本是旧几何）是否接受；R3-6 行尾；版本号；入库与提交拆分（连同前三轮）；CI-1。维持未修：STRUT-1 / U8、SOLVE-1、R3-2 / R3-3 / R3-8、含容器裁剪的水平集初始场（R3-9）、圆柱曲面交界。
+> - **未做**：远程三平台 CI；macOS；浏览器门在 Linux / Node 22 下；WSL scratch 残留未清理（`~/scratch/node22-dist/` 与 `~/scratch/tpms-linux-copy/`，约 3 GB，可整目录删除）。
+> - **本批教训**：①环境类结论先查再用——误以为本机无 MATLAB（实际 R2025a 在位，`matlab_script_smoke.mjs` 的探测即得），又以为 WSL 解一份 Node 就能跑门禁（CLI 经 `core-loader` 依赖 rolldown 的 Linux 原生绑定）；②改过的测试先 `node --check` 再入回归链（本批因少一个闭合括号白跑一轮）；③比较文本格式产物时容差按格式精度取（polyMesh `points` 只有 6 位小数，默认口径坐标小，舍入的相对误差约 3e-7）；④同名助手在不同测试文件里取参口径可能不同（`byId(json)` 与 `byId(工具结果)`），跨文件照搬前先看签名；⑤要修的项一次列全再启动长回归，中途发现漏项只能停链重来；⑥Git Bash 调 WSL 的 `/mnt/d` 路径要加 `MSYS_NO_PATHCONV=1`，复杂命令一律落脚本文件；经 Bash 工具传入的命令里反斜杠会被吃掉一层（heredoc 也一样），含反斜杠的脚本用写文件工具生成。
+>
+> 以下为上一版指引（第三轮）。其「待拍板 / 未做」现状：R3-1 已实现显式开关（默认值待拍板）、R3-4 与 CYL-1 已由工具 1.1.0 处理、R3-10 已修、SCRIPT-1 已取证并修复、R3-7 的头注已修、R3-11 为新增；其余条目维持。下方第三轮正文里的数字（如容器矩阵 46 项、`check_delivery_test` 73 项、`manifold_audit` 14 项）是当时实测，补做批后的现行值见上一节。
+>
+> ## 🔖 新会话开工指引（2026-12-20/21 第三轮·外部容器尺寸与导出一致性）
+>
+> - **本批状态**：完成，未提交（未 add / commit / push / reset / stash / clean；前两轮未提交改动全部保留）。交工单 `working/zcode-round3/7573408aaefa16f11e2/HANDOFF.md`（仅本机；同目录 `RESULTS.json` 逐项数字、`container-units.csv`、`ui-timeline.json`、`before/`、`after/`、`STATE.md`、`ACCEPTANCE.md`、`logs/exitcodes.md`）。任务书 `plans/2026-12-20_ZCode_第三轮_外部容器尺寸与导出一致性任务书.md`；预设判据 `ACCEPTANCE.md`（T0 落笔，未放宽）。唯一未清零的检查：`git diff --check` 退出 2（构建产物 `docs/platform/index.html` 4 行 CRLF 的 CR，待拍板行尾约定）。
+> - **三处缺陷与修复**：①外部 STL 容器导出把归一化域尺度 d 直接当 mm/wc（少除 π：20 mm 壳导出 63 mm，水密检查照样通过）→ `src/core/units.ts` 的 `resolveMmPerWc`（容器 = d/π 单一入口，非法尺度抛错），CLI 三组 63.484 / 64.182 / 63.454 → 20.208 / 20.430 / 20.198 mm、包络 → 8000 mm³，Web 63.1095 → 20.0884 mm；②割线校正按返回 R 登记键却调 L2 重建、迟到的 L2 帧约 1.2 s 后覆盖高清帧（冷启动 76.0% / 4.55 GPa 对回访 75.6% / 4.70 GPa）→ `src/main.ts` 的 `BuildBinding` / `appliedFrame` / `presentFrame`（校正回原 R 只走一步、保留更好候选并记原因、防降档、高清缓存优先），冷启动 75.03% / 4.96 GPa / 100.1k，回访零 Worker 请求；③JSON / BibTeX / 配图各取各的画面帧 → `src/controllers/export-controller.ts` 的 `formalSnapshot`（定案帧 → 交付门审计 → 升档重试，全部正式格式同一快照），两种导出顺序与缓存回访同为 `lbqq9a-293488` / R128 / 4.9161 GPa；读数有效性标签五种（`#stat-validity`）。
+> - **收尾自查补的三处外部容器未贯通路径（12-21）**：周期 RVE（`rvestl`）恒按周期数口径导出（20 mm 壳 4 周期单胞 5.263 mm 被导成 2.5 mm / 1 mm）→ 取同一个 `mmPerWc` + 侧车 `params.scaleSource`；py / m 脚本在外部容器下 fail-closed；水平集演化在外部容器下拒绝（修复前可把未裁剪的 R16 派生几何登记成容器设计的画面帧，界面读数 84.7% / 1.66 GPa；正式导出未被污染）。
+> - **改动面（31 个文件）**：平台 src 15 + `index.html`；CLI `tpms.mjs` / `core-loader.mjs` / `ROADMAP.md`；门禁新增 `mesh_container_units_check.mjs` / `build_binding_e2e.mjs` / `export_snapshot_e2e.mjs`，改 `conformal_fill_audit` / `scale_ui_e2e` / `gcode_slicer_audit` / `parity_math`；`.github/workflows/ci.yml`；`docs/OFFLINE_DELIVERY_CHECK.md` 第 7 节；`docs/platform` 五次按清单同步；agent_memory 三件。
+> - **回归**（Windows 本机、终构建 `t4h-build`，部署物与测试版本一致；远程 CI 未跑）：整套 `run_ci_suite`（CI_JOBS=2，26.1 分钟）**50 / 50**、`run_all` 18 / 18（`check_meshcont_card` 4 项、`probe_meshcont_scale` 7 项实际运行）；专项全绿——容器矩阵 46 / 0、尺度矩阵 144 / 0、重建绑定 13 / 0、正式导出快照 14 / 0（含 20 mm 壳 VTK / GLB / G-code / CFD-STL / 周期 RVE 独立读回与拒绝分支）、尺度界面 10 / 0 / 1 KNOWN、交付包 6 / 0、`schema_check` 完整 122 / 0、`parity_math` 337 / 0、G-code 审计 37 / 0、`check_delivery_test` 73 / 0、`selftest` 64 / 0、`docs_consistency` 349 / 0；新 B 退出 0、旧 B 退出 3 仅 `zip.metrics_claim`；本轮 X1 的 STL 与两份 B 包内 STL 逐字节相同（`b8d33eff87755683`）。
+> - **过程证据**：第一次整套 48 / 50（两处本轮引入的回归：`generateBibTeX` 的 prov 改必填时漏改 `parity_math` 调用点；`gcode_slicer_audit` F5 在 slice 周期数口径与 mesh 容器口径之间直接比体积）→ 修复后第二次 50 / 50 → 三处导出缺口返工 → 终版 50 / 50。新门禁在旧部署上的失败证据：绑定 0 / 13、快照 1 / 12 与 13 / 1（三处缺口修复前的部署副本）。
+> - **待拍板**（bugs.md「第三轮」节）：R3-1 slice / cfd-polyMesh 仍为周期数口径（Web 层切预览按容器域宽，两套口径并存；迁移方案 = CLI 显式开关）、R3-9 含容器裁剪的水平集初始场、R3-10 分享提示补容器说明、R3-6 `docs/platform/index.html` 行尾、R3-2～R3-5 / R3-7 / R3-8、STRUT-1、CYL-1、SOLVE-1、CI-1、版本号、入库与提交拆分。
+> - **未做**：远程三平台 CI；Linux / macOS 实跑；内建容器下 py / m 脚本环面分支字段取证；配图模式在「已应用水平集 + 外部容器」窗口的行为。
+> - **本批教训**：①外部容器的 mm/wc = d/π（wc = phys × π）只能经 `resolveMmPerWc` 一个入口取，凡写 `effMm(s)` 或 `meshCont.scale` 的新分支都要过一遍；②改函数签名必须 grep 全部调用点（`parity_math` 的 `generateBibTeX` 三参调用被整套才暴露）；改源码结构后同步更新静态钉，并用探针证明新钉在旧源码上为假；③口径不同的两份产物（slice 周期数域 vs mesh 容器域）不能直接比体积，先按披露的域宽换算；④E2E 留证不要引用 try 块内作用域的函数；⑤Playwright 的两个 `waitForEvent('download')` 监听同一事件源、首个事件同时命中两者，多文件下载必须按文件名 `predicate` 匹配；⑥`runlog` 的日志在命令结束后才落盘，同名重跑会覆盖旧日志（返工复跑换名）；⑦`docs_consistency_check` 扫全仓 `.md` 的相对链接与禁句，`working/` 下的 Markdown 备份用 `.bak`、报告里路径用反引号不用链接；⑧水平集 / 优化器这类「立方域周期场」的派生功能与外部容器天然不兼容，优先 fail-closed 而不是让派生几何冒充容器设计。
+>
+> 以下为上一版指引（2026-12-20 第二轮·显式尺寸与交付指标一致性修复批）。其「待拍板」现状：UI-1 / UI-2 / MESH-1 / CLOSED-1 已由第三轮修复；SCRIPT-1 的外部容器分支已改为拒绝导出（内建容器下的环面分支字段仍未取证）；STRUT-1、CYL-1、SOLVE-1、CI-1、CLI 报告口径、版本号、入库与提交拆分仍开放。
+>
+> ## 🔖 新会话开工指引（2026-12-20 第二轮·显式尺寸与交付指标一致性修复批）
+>
+> - **本批状态**：完成，未提交（未 add / commit / push）。交工单 `working/zcode-scale/1a28fdcb7dd34b4c519/HANDOFF.md`（仅本机；同目录 `RESULTS.json` 逐例数字、`scale-matrix.csv`、`before/`、`after/`、`STATE.md`、`logs/exitcodes.md`）。任务书 `plans/2026-12-20_ZCode_显式尺寸与交付指标一致性修复任务书.md`。
+> - **根因与修复**：`surface-nets.ts` 第 11 段包络体积分母用显式总宽因子、固相体积分子用 legacy 因子，再被 `Math.min(1,·)` 截断——总宽≠周期数 mm 时孔隙率按 (k/L)³ 放大（4 周期 / 10 mm / 目标 75%：界面 98.5% / 0.01 GPa，STL 实为 75.13%）。修复：固相分数 = 统一绕向后体积 ÷ 包络（同坐标系无量纲比、去截断），另披露 `rawIndexSolidFraction`；端板厚度按真实 mm；mesh 容器不消费显式总宽。定向为独立补丁 `geometry/mesh-orientation.ts`（`orientSurface`，surface-nets 与 stl-exporter 共用；21 个旧样本 STL 逐字节相同）。割线校正的反馈量：`core/porosity-solver.ts` 的 `correctionFeedback`——闭合网格用定向后体积，非闭合网格保持定向前口径。
+> - **改动面**：平台 src 11 个文件；`tpms/agent/` 的 `tpms.mjs`、`core-loader.mjs`、`schema_check.mjs`（第 9 段）、`delivery-check/zip.mjs`；新门禁 `tpms/.verify/scale_consistency_check.mjs`（Node）与 `scale_ui_e2e.mjs`（浏览器）；`delivery_zip_e2e.mjs`（B1 改为期望新包退出 0，新增 B2 错误指标负例）；`mesh_audit.mjs`、`check_delivery_test.mjs`；`.github/workflows/ci.yml` Linux 专项 +4 行；`docs/OFFLINE_DELIVERY_CHECK.md` 第 6 节；`docs/platform` 两次正式构建同步。
+> - **回归**（Windows 本机、最终构建；远程 CI 未跑）：首要验收场景通过——新 B 包（4 周期 / 10 mm / 目标 75%）`check-delivery --zip` 退出 0（17 项 pass，`zip.metrics_claim` 明确通过），旧 B 原件仍退出 3（唯一失败 `zip.metrics_claim`）；全套 `run_ci_suite`（CI_JOBS=2，25.9 分钟）**50 / 50**，其中 `schema_check` 完整模式 122 / 0（上轮 110 / 3 的红灯清零）、`fix_check` 30 / 0；尺度矩阵完整 144 通过 / 0 失败（有效 80 行全过；无效 64 行全是圆柱容器，单独报告）；`schema_check --fast` 64 / 0（Node 25 与 22.23.4）；Node 22 快速档尺度矩阵 88 / 0；`check_delivery_test` 73 / 0；`delivery_zip_e2e` 6 / 0；`scale_ui_e2e` 10 通过 / 0 失败 / 1 KNOWN。
+> - **待拍板**（bugs.md「2026-12-20」节，均未修）：UI-1 界面“精确校正”从未生效（L2 帧覆盖高清帧，JSON / BibTeX 与交付包不同源）、UI-2 升档不查缓存、STRUT-1 桁架族 meshHash 与孔隙率偏差、MESH-1 mesh 容器导出约 π 倍、SCRIPT-1、CYL-1 是否让验收工具支持圆柱包、SOLVE-1、CI-1（Linux 专项步骤整体未提交、远程从未执行，耗时未实测）、CLOSED-1 界面读数未标注非水密；另有第一轮遗留的 CLI 报告孔隙率口径变更、是否升版本号、入库与提交拆分。
+> - **未做**：远程三平台 CI；Linux / macOS 实跑；浏览器专项未在 Node 22 下跑；圆柱包的验收工具支持。
+> - **本批教训**：①改求解器反馈口径必须跑 `schema_check` 完整模式（`--fast` 不含行为钉），四条边缘参数钉曾因此翻转；②圆柱是否过水密门取决于等值面与网格对齐（k=2 / R=64 有水密窗，界面 135 组仅 2 组可导出），下“一律不可导出”的结论前先扫分辨率与 iso；③`vite.config.ts` 许可证头插件写死 `dist/assets`，`--outDir` 隔离构建不带 MIT 头，只能验证功能、不能用于部署；④`docs_consistency_check` 连 `working/` 下的 `.md` 一起扫，备份副本须加 `.bak` 后缀；⑤动拦截卡按钮前先查 `fix_check` B6 所在页面的容器形状。
+>
+> 以下为上一版指引（2026-12-20 第一轮·工程交付离线验收批）。其“待拍板”五项现状：② 平台 4 项发现、④ `schema_check` 红灯已由第二轮修复；③ CI 接入已在 Linux 专项应用（未推送、远程未跑）；① CLI 口径变更、⑤ 入库与提交拆分仍待拍板。「未做」中的 Pareto / 逆设计核查已由第二轮完成。
+>
+> ## 🔖 新会话开工指引（2026-12-20 工程交付离线验收批）
+>
+> - **本批状态**：完成，未提交。交工单 `working/zcode-delivery/967612c8cffa45798e5d1ed4162b6985/HANDOFF.md`（仅本机；同目录 `RESULTS.json` 逐例结果、`STATE.md` 断点状态、`logs/` 全部命令与退出码）。任务书 `plans/2026-12-19_ZCode_工程交付离线验收任务书.md`。
+> - **新增**：`tpms/agent/check-delivery.mjs`（`--report` 四件套 / `--zip` Web 交付包，只依赖 Node 内置模块，只读，退出码 0/2/3/4/1）+ `tpms/agent/delivery-check/`（common/stl/inp/report/run/zip）；回归 `tpms/.verify/check_delivery_test.mjs`（73 项，零外部依赖）与 `delivery_zip_e2e.mjs`（真实浏览器，5 项）；说明 `docs/OFFLINE_DELIVERY_CHECK.md`；`docs/GYROID_G60_REFERENCE.md` 加“收件人离线复核”一节。
+> - **既有文件只改两处**：`tpms/agent/tpms.mjs` 的 `cmdScenario` 报告生成（Rp0.2 与平台应力分列、`simulation` 声明、网格孔隙率改用导出 STL 闭合体积；几何与 INP 字节不变）与上述 G60 说明。其余 38 项既有未提交变更内容未动。
+> - **回归**：check_delivery_test 73/0；delivery_zip_e2e 5/0；任务书 10 条命令除 `schema_check`（原有红灯 110/3）外全部退出 0；全量 `run_ci_suite`（CI_JOBS=2，23 分钟）**50 门 49 通过**，唯一失败同为 `schema_check`，本轮新增失败 0（交工单 §3.5）。
+> - **待拍板**（详见 bugs.md「2026-12-20」节）：① CLI 报告 meshPorosity 口径变更——验收门测量值随之改变，可否决；② 平台侧 4 项发现是否修（定向前口径 / mmPerWc 错配 / 显式总宽下指标失真约 480 倍 / 圆柱容器导出被拦），修后两项需改 src 并重建 dist 与 docs/platform；③ CI 接入补丁（`ci.yml` 属既有未提交改动，未应用，见交工单 §5-3）；④ `schema_check` 红灯；⑤ 新增文件入库与提交拆分。
+> - **未做**：远程三平台 CI（本机仅 Windows 单平台）；CI 的 Linux 专项三检查未在 Linux 上运行；Pareto/逆设计是否受 mmPerWc 错配影响未验证。
+>
+> 以下为上一版指引（2026-12-12，FEA/CFD 标定线各队列仍然有效）。
+
 > ## 🔖 新会话开工指引（2026-12-12 W2-B 双机对齐版）
 >
 > - **仓库态**：M0→M4 + v1.4 P0→P3 + v1.5 R1→R3 + **W1 工位机 PBC/DC 收编** + **W2-A 工具链真机适配/PBC 反哺** + **W2-B 双机对齐** 全程完成；v1.5 终局 `run_ci_suite` **50/50**、`probe_fp_invariants` **88/88**、`scaffold_p2_check` **32/32**、桌面冒烟 **16/16**。**总控手册**：`docs/OWNER_PLAYBOOK.md`。**执行计划书**：`plans/2026-12-08_精进与桌面应用化执行计划书.md`。

@@ -35,6 +35,7 @@
 - `run_ci_suite.mjs` 仍为 50 门。以下门禁登记在 `ci.yml` 的 Linux 专项步骤，不进 SCHEDULE：`scenario_contract_check`、`wizard_card_check`、`delivery_consistency_check`、`scale_consistency_check`、`scale_ui_e2e`、`mesh_container_units_check`（49 项）、`build_binding_e2e`（13 例）、`export_snapshot_e2e`（14 例）、`check_delivery_test`（78 项）、`delivery_zip_e2e`（8 例）。
 - 断言数：`agent_selftest` 61→65；`manifold_audit` 14→21（新增段需 python3 + numpy）；`industrial_export_audit` 24→25；`gcode_slicer_audit` 37→38。
 - Windows（Node 25）与 Linux（Node 22）的构建产物逐字节相同（37 个部署文件）。
+- GitHub Actions 三平台（ubuntu / windows / macOS）50 / 50 通过（分支 `release/v1.4.0`，提交 `4c0df61`）。
 
 ## 版本口径
 
