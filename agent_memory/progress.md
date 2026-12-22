@@ -3,9 +3,9 @@
 > ## 🔖 新会话开工指引（2026-12-22 三线合流版 · `integration/v1.6-on-v1.4.0`）
 >
 > - **本分支是什么**：`feat/trae-contest-v1.6`（TRAE 竞赛 6 个提交：Comparison Lab 多构型对比工作台、内置 T4 实测样本一键验真与科研报告卡、60 秒评委导览、竞赛演示视频录制合成脚本；重建与导出链路未改）合到 `release/v1.4.0` 之后的集成结果，同时带入 W5 标定文档批 `676579c`（`docs/fea-calibration.md`「A1 判别点实跑」「DC 因果验证」及下方 12-13 版指引）。实测冲突：`src/main.ts` 一行 import（v1.4.0 已把 `effWidthMm` 换成 `domainWidthMm`，v1.6 的 T4 导入保留）+ `agent_memory` 两处顶部插入；`docs/platform` 由合并后源码整体重建。
-> - **验证（宿舍机 i5-11400H / 8 GB / Node 26.3.1，均为实测）**：v1.6 原样 `run_ci_suite` 50/50；本集成树 `tsc`、`vite build`、`check_dist_parity`、`docs_consistency`、v1.6 的 3 个单测（13 断言）全过，`run_ci_suite` **50/50**（43 min）。v1.4.0 的 Linux 专项 10 项中 7 项稳定通过；`wizard_card`、`scale_ui_e2e`（U4/U7/U8）、`build_binding_e2e`（B7/B4③）在该机器上**于纯 `release/v1.4.0` 同样失败或偶发**（纯树对照 4 遍 1 败，失败断言组合相同），失败现场 `#stat-toggle` 的 `data-build-state` 均为 `busy`——测试的静默判定在应用重建链仍处主线程阶段时提前返回，属测试在慢机器上的鲁棒性问题，非本分支引入。远端三平台结论以本分支的 PR 检查为准。
+> - **验证（宿舍机 i5-11400H / 8 GB / Node 26.3.1，均为实测）**：v1.6 原样 `run_ci_suite` 50/50；本集成树 `tsc`、`vite build`、`check_dist_parity`、`docs_consistency`、v1.6 的 3 个单测（13 断言）全过，`run_ci_suite` **50/50**（43 min）。v1.4.0 的 Linux 专项 10 项中 7 项稳定通过；`wizard_card`、`scale_ui_e2e`（U4/U7/U8）、`build_binding_e2e`（B4③）在该机器上**于纯 `release/v1.4.0` 同样失败或偶发**（纯树对照 4 遍 1 败，失败断言组合相同），失败现场 `#stat-toggle` 的 `data-build-state` 均为 `busy`——测试的静默判定在应用重建链仍处主线程阶段时提前返回，属测试在慢机器上的鲁棒性问题，非本分支引入。B7 在该机器上的失败是另一个机制（测试等待被上一容器的状态行短路），已修，见 bugs.md 的 CI-3。远端三平台结论以本分支的 PR 检查为准。
 > - **未做 / 待拍板**：v1.6 的 `tpms/tpms-platform/tests/*.test.mjs` 三个单测未接入任何门禁；Comparison Lab 的 `applyState` 只调 `scheduleRebuild(false)`、未像其他参数变更处那样调 `scheduleHdUpgrade()`（读码观察，未实测）；产品号仍为 v1.4.0，「v1.6」是工作轮次标签，是否随本分支发布待定；竞赛成片与录制中间件只在宿舍机 `sim/out/contest_video/`（gitignored）。
-> - **远端现状**：`main` 已快进到 `release/v1.4.0`（`7617eb9`）；`docs/w5-fea-calibration` 是 W5 文档批 `676579c` 的独立备份分支；`feat/trae-contest-v1.6` 原样在远端。
+> - **远端现状**：`main` 已快进到 `release/v1.4.0`（`7617eb9`）；`docs/w5-fea-calibration` 是 W5 文档批 `676579c` 的独立备份分支；`feat/trae-contest-v1.6` 原样在远端。main 快进后的 CI run 50941294650（#525）：Windows / macOS 通过，Ubuntu 败在 Linux 专项 `build_binding_e2e` B7——测试时序漏洞（bugs.md 的 CI-3），本分支已修（`341a5a2`，宿舍机复现原失败并验证修法）；main 上那一次第 2 次尝试已于 12-22 12:35 重跑。另发现 B2 有同类的时序依赖（bugs.md 的 CI-4），未修，待拍板。
 >
 > 以下为上一版指引（2026-12-21 v1.4.0 升版批）。
 >
