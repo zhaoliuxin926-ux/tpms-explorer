@@ -260,9 +260,16 @@ try {
   });
 
   // ── B2 无需校正例（schwarz k=4）──
-  await setVal('cell-size', '4');
+  // 【2026-12-22】两次改参放进同一个同步任务：分两步时，前一步（周期）排下的重建定时器若在后一步之前触发
+  // （慢机上两步之间主线程卡顿超过 350 ms），会多发一对上一类型的请求，高清档请求数变成 2（宿舍机出现 1 次）
   const n_B2 = (await builds()).length;
-  await click('[data-type="schwarz"]');
+  await page.evaluate(() => {
+    const el = document.getElementById('cell-size');
+    el.value = '4';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('[data-type="schwarz"]').click();
+  });
   const O_nc = oracle('schwarz', 4, PF, hdR(4));
   await run('B2 无需校正例（schwarz k=4）：高清档只发 1 次请求，终态 correction = within-tolerance', async () => {
     assert.equal(O_nc.attempted, false, `复算表明该设计需要校正（|反馈−目标| = ${Math.abs(O_nc.fb - PF).toFixed(6)}），换用例`);
