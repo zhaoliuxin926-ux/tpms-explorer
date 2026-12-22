@@ -515,9 +515,13 @@ try {
   const hashSlab = core.fingerprintBytes(slab.buffer.slice(slab.byteOffset, slab.byteOffset + slab.byteLength));
   await run('B7 同名容器替换（同名 shell.stl、同 12 三角、同最长边 40 mm、不同形状）：内容指纹区分缓存，第二个容器真实重建', async () => {
     assert.notEqual(hashCube, hashSlab, '两个样本的指纹不应相同');
+    // 【2026-12-22】等待条件须先离开上传前的状态行：上一个容器启用后状态行本就以「已启用 —— 重建中」结尾，第二个
+    // 同名容器上传时，首次轮询若抢在文件读入之前（状态行此时才转为「计算中」）就会立刻返回，随后 settle() 在 SDF Worker
+    // 出结果前判静默 → 请求列表为空（慢 runner 偶发；main CI #525 的 Linux 专项败于此）
     const upload = async (buf) => {
+      const before = await page.evaluate(() => document.getElementById('meshcont-status')?.textContent ?? '');
       await page.setInputFiles('#meshcont-file', { name: 'shell.stl', mimeType: 'application/octet-stream', buffer: buf });
-      await page.waitForFunction(() => (document.getElementById('meshcont-status')?.textContent ?? '').includes('已启用'), undefined, { timeout: 60_000 });
+      await page.waitForFunction((prev) => { const t = document.getElementById('meshcont-status')?.textContent ?? ''; return t !== prev && t.includes('已启用'); }, before, { timeout: 60_000 });
     };
     await upload(cube);
     const stA = await settle();
