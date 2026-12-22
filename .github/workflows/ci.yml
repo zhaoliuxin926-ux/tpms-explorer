@@ -93,6 +93,16 @@ jobs:
         working-directory: tpms/tpms-platform
         run: npx tsc --noEmit
 
+      # 【2026-12-22 v1.4.0 收口批】平台单元测试（node:test；纯 Node、无浏览器、秒级）：
+      #   tests/compare-core.test.mjs             Comparison Lab：五维指标 / 雷达归一化 / CSV / Markdown
+      #   tests/report-export-controller.test.mjs 科研报告卡：XSS 防护 / 自包含打印稿
+      #   tests/t4-demo-curves.test.mjs           内置 T4 样本：与磁盘归档逐行一致 + ISO 13314 反演
+      # 与下方 Linux 专项同一口径：不进 run_ci_suite 的 SCHEDULE（主套件门数不变），三平台各自执行。
+      # 源码经 Node 原生类型剥离直接加载（Vite 工程的无扩展名导入由测试内的 registerHooks 补全），需 Node ≥ 22.18。
+      - name: Platform unit tests (node:test)
+        working-directory: tpms/tpms-platform
+        run: node --test tests/*.test.mjs
+
       # type check 已由前步承担，这里只跑 vite 构建（package.json 的 build 脚本保持 tsc && vite build 不动）
       - name: Build
         working-directory: tpms/tpms-platform
