@@ -43,6 +43,8 @@
 
 🦴 **三级核心工作台 + 3 分钟场景向导**（骨科支架 / ISO 13314 试样 / 流体换热芯）与 **T4 实测标定对照带**（ABAQUS EXPL 三点 + COMSOL/OpenFOAM 流体双解锚）反哺读数；**仿生骨支架科研闭环**：形态学孔径/壁厚直方图（P50 + 300–800 μm 参考带）· 梯度/异族 CLI 保真透传与 fail-closed · 一键 FEA/CFD 算例包 · Gmsh 质检 · 多曲线 ISO 13314 对比出图。
 
+🧭 **工程版在线体验四件套（2026-12 新增）**：**60 秒交互式导览**（顶栏「60 秒导览」，5 步走完「实时重建 → 场景向导 → 多构型对比 → T4 验真 → 科研报告卡」；[链接带 `?tour=1` 打开即启](https://zhaoliuxin926-ux.github.io/tpms-explorer/platform/?tour=1)，Esc 随时退出）｜**Comparison Lab 多构型同屏对比工作台**（顶栏「多构型对比」：一键加载经典 3 族对照，多构型快照同屏 + 五维归一化雷达图（模量 / 屈服强度 / 渗透率 / 比表面积 / 孔隙率）+ 性能矩阵自动标出每行最优，可导出白底 PNG / CSV、复制 Markdown 表格）｜**内置 ABAQUS T4 实测样本**（「试验曲线反演」面板点选 p50 / p60 / p70：载入完整归档位移-载荷曲线（gyroid k2），按 ISO 13314 反演准弹性模量 / Rp0.2 / 平台应力，H0=8 mm、A0=64 mm² 自动带入）｜**科研设计报告卡**（顶栏「科研报告」：3D 截图 + 参数表 + T4 实测标定参考带 + 300–800 μm 骨长入参考带 + 诚实边界注记，一键汇总成页；导出可打印 HTML 报告 / 科研摘要图 PNG）。
+
 📺 **深度解读与视频**：[B 站 104s 操作演示（CC 字幕）](https://www.bilibili.com/video/BV1hVeS6jEBM/) ｜ 技术博客：[《44 道门禁：LLM 时代的验证方法论》](docs/blog/2026-09-16-44-gates.md)（已发布：[掘金](https://juejin.cn/post/7691244760439439414) ｜ [知乎](https://zhuanlan.zhihu.com/p/2089373962224538897)）｜ [《LLM Agent 的安全架构实录》](docs/blog/2026-09-17-agent-architecture.md)（已发布：[掘金](https://juejin.cn/post/7692881705648685097) ｜ [知乎](https://zhuanlan.zhihu.com/p/2090752932518151852)）｜ [《你的 WGSL 从未被执行过》](docs/blog/2026-09-30-wgsl-never-executed.md)（已发布：[掘金](https://juejin.cn/post/7692977150127259711) ｜ [知乎](https://zhuanlan.zhihu.com/p/2090753535692612246)）｜ [《水密≠正确：桁架胶囊 SDF 从嵌合体到 32 件试样全链》](docs/blog/2026-10-05-strut-sdf-to-specimen.md) ｜ [《从 586 倍失真到 0.02% 闭合：四级保真度 CAE 对标实录》](docs/blog/2026-11-16-multifidelity-calibration.md)
 
 
