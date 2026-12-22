@@ -2,6 +2,10 @@
 
 > **English** · [中文](README.md)
 
+![release](https://img.shields.io/badge/release-v1.4.0-2563eb)
+[![CI](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml)
+![platform](https://img.shields.io/badge/CI%20matrix-Ubuntu%20%C2%B7%20Windows%20%C2%B7%20macOS-8b5cf6)
+
 An interactive, browser-based explorer for **Triply Periodic Minimal Surfaces (TPMS)** — the lattice geometries behind bone scaffolds, lightweight parts, heat exchangers and catalyst supports.
 Personal, independently maintained open-source project.
 
@@ -64,6 +68,8 @@ Reproduce (GLM Coding Plan subscription — the Anthropic-compatible channel, se
 - **AI-friendly**: a deterministic CLI (`tpms/agent/`) with machine-readable JSON output and an agentic roadmap ([ROADMAP](tpms/agent/ROADMAP.md)) — the LLM never writes numbers, the gates decide. 43-case real-model regression (glm-5.3-flash 43/43 ×2 rounds, n=2, not claimed deterministic; 6/6 endpoint×model matrix on record).
 - **One-source dual-target Electron desktop (source preview; build locally)**: prebundled core (`tpms-core.bundle.mjs`) for **offline zero-dependency runs** (~150 ms cold start); Windows **NSIS installer + portable `.zip`**; custom icon · window state memory · drag/double-click `.tpmsproj` open · **local high-res CLI engine** past the browser 128 cap; sandboxed `contextIsolation` + `sandbox` white-list IPC. See [QUICKSTART](docs/QUICKSTART.md) and [OWNER_PLAYBOOK](docs/OWNER_PLAYBOOK.md).
 - **Bone-scaffold research loop**: morphometry pore/wall histograms (P50 + 300–800 μm band) · gradient/hybrid CLI pass-through with fail-closed guards · one-click FEA/CFD case packs · Gmsh QC · multi-curve ISO 13314 comparison, plus a **3-minute scenario wizard** and **T4 measured calibration bands** (ABAQUS EXPL + COMSOL/OpenFOAM dual fluid anchors) on the UI.
+- **Engineering walkthrough set (December 2026)** — four additions to the engineering workstation: a **60-second guided tour** (top-bar button; opening `platform/?tour=1` starts it; five steps from live rebuild → scenario wizard → multi-configuration comparison → T4 verification → report & export; Esc exits at any time) · **Comparison Lab** (top bar "多构型对比"): up to four configuration snapshots side by side with viewport thumbnails, a five-axis normalised radar chart (E* / Rp0.2 / permeability / Sv / porosity) and a performance matrix that flags the best value in each row; one-click classic set (Gyroid / Diamond / Octet at P60); white-background PNG / CSV export and copy-as-Markdown; any snapshot restores to the 3D viewport and converges to the HD tier exactly like a manual parameter change · **built-in ABAQUS T4 measured curves** (p50 / p60 / p70 in the experimental-curve panel): the complete archived displacement–force curves of gyroid k2 — 163–201 points (p70 163 / p60 201 / p50 194), H0 = 8 mm, A0 = 64 mm² — fitted in one click under ISO 13314 and set against the Gibson–Ashby prediction of the current model · **research design report card** (top bar "科研报告"): 3D screenshot, parameter table, proxy readouts, T4 calibration reference bands, the 300–800 μm bone-ingrowth band, honesty-boundary notes and a reproduction URL on one page; exports a self-contained printable HTML report or a summary PNG.
+- **Engineering delivery consistency (v1.4.0)**: an offline acceptance tool for scenario reports and exported packages (`tpms/agent/check-delivery.mjs`, see [OFFLINE_DELIVERY_CHECK.md](docs/OFFLINE_DELIVERY_CHECK.md)) · a reading-validity label next to the on-screen readout (preview estimate / HD closed or open mesh / delivery-accepted / audit-failed) · explicit sample width decoupled from the period count, with consistent metrics across the UI, JSON, BibTeX and the delivery package · corrected millimetre scale for external STL containers and one formal export snapshot (`formalSnapshot`) shared by every official format · CLI `--physical-scale periods|container`. Details: [v1.4.0 release notes](docs/releases/RELEASE_NOTES_v1.4.0.md).
 
 ## Quick start
 
@@ -100,6 +106,7 @@ The 50-gate badge is not a claim — these two commands let you watch the gate s
 ## Quick links
 
 - [QUICKSTART](docs/QUICKSTART.md) — 5-minute first STL
+- [Release notes v1.4.0](docs/releases/RELEASE_NOTES_v1.4.0.md) — engineering delivery consistency + engineering walkthrough set (a snapshot in time; earlier versions live under `docs/releases/`)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — gates & PR checklist
 - [ROADMAP](docs/ROADMAP.md) — decided directions & explicit non-goals
 - [SECURITY.md](SECURITY.md) — vulnerability reporting
@@ -118,6 +125,7 @@ The 50-gate badge is not a claim — these two commands let you watch the gate s
 node tpms/agent/schema_check.mjs --fast           # contract/static/reject (GUARD 40)
 node tpms/.verify/docs_consistency_check.mjs      # docs number consistency, 349 assertions (guard 313)
 node tpms/agent/sync-publish.mjs --check          # blog paste-sources not drifted
+node --test tpms/tpms-platform/tests/*.test.mjs   # platform unit tests (node:test, seconds)
 
 # Full geometry cross-check (includes R48–R128 probes, ~5–10 min)
 node tpms/agent/schema_check.mjs                  # 113 assertions (guard baseline 98)

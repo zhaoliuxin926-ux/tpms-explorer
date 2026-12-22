@@ -1,6 +1,6 @@
 # 项目路线图（Roadmap）
 
-> 口径：产品号 v1.0.x；功能引入沿用「原型期 vN」历史标签。  
+> 口径：产品号 **v1.4.0**（2026-12-21 入树、2026-12-22 发行说明定稿，tag 待打；v1.0.x 是版本纪元起点）；功能引入沿用「原型期 vN」历史标签，提交历史里的 v1.4-P / v1.5-R / v1.6 / W1–W5 是工作轮次标签，不是产品版本号。  
 > 本文件只列**已定案**的方向；未列 = 未计划。历史里程碑见 `docs/releases/RELEASE_NOTES_*.md`（发布时点快照）。
 
 > 下一步执行清单：[打磨计划](POLISHING_PLAN.md)（2026-10-11；现有功能修复 → CLI 会话 → 有界任务编排，完成状态以清单勾选为准）。
@@ -19,6 +19,7 @@
   pack 历史清洗（86.57→59.40MiB）
 - 2026-10-19 **v1.2.0（v9.4.0）发布**：Agent 显式会话（`--session` 跨进程确定性指代）+ `agent-pipeline` 有界多步管线 + Octet 桁架非流形短边焊接根治（32 件试样全水密）+ 48 门 CI
 - 2026-11-16 **v1.3.0（v9.5.0）发布 · Phase 2-5 全链与双标定线收官**：双壳 Agent 驾驶舱（`harness.html` + `iframe-bridge`）+ DSH 三栏 CAE 工作台 + `cae-daemon` 本地桥 + `session-core`/`schema-core` 双端单源 + FEA 双族标定与 T4 ABAQUS 盲测（$E_{\text{eff}}$ 偏差 $-1.07\%$，实测 $\bar{\rho}$ 口径 $<0.3\%$；35 份 ODB 曲线归档 `sim/csv_archive/`）+ CFD 渗透率标定三层交付（$0.9594$ 双胞修正 / $k_3$ 实测验证 / $K_\infty=0.1342\text{ mm}^2$ 渐近外推 / KC 重算 Kozeny $9.6\to 13.5$）+ 50 门 CI 三平台全绿
+- 2026-12-22 **v1.4.0 · 工程交付一致性 + 在线体验四件套（tag 待打）**：产品做减法（三级信息架构 + 3 分钟场景向导）与一源双端 Electron 桌面壳入主线；仿生骨支架科研闭环（形态学直方图 / 一键 FEA·CFD 算例包 / Gmsh 质检 / ISO 13314 多曲线对比）；工程版在线体验四件套（60 秒导览 / Comparison Lab 多构型对比 / 内置 ABAQUS T4 实测样本 / 科研报告卡）；工程交付离线验收工具 `check-delivery.mjs` + 读数有效性标签 + CLI `--physical-scale`；修复显式尺寸与外部容器下导出尺寸、交付指标不一致（外部容器 mm/wc 统一为 d/π、正式导出快照 `formalSnapshot`、重建请求绑定 `BuildBinding`）。CI 主套件仍 50 门，另有 Linux 专项十项与平台单元测试常驻。详见 [RELEASE_NOTES_v1.4.0](releases/RELEASE_NOTES_v1.4.0.md)
 
 ## 近期（转化期，等外部输入）
 
@@ -29,6 +30,7 @@
 | ~~v9.3.0 发版~~ → **✅ 已发布（2026-10-06）**：双 tag `v9.3.0-strut-pareto`+`v1.1.0`（附注 @f34dcdb，CI 46 门三平台 SUCCESS 后打）+ [Release](https://github.com/zhaoliuxin926-ux/tpms-explorer/releases/tag/v9.3.0-strut-pareto) | 完成 |
 | ~~LLM 回归集 40→41 条~~ → **✅ 已完成并超出（2026-10-11：43 条 n=2 双轮满贯，含 H 组逆设计意图）** | 完成 |
 | SoftwareX 投稿 | 未拍板，不启动 |
+| v1.4.0 打 tag 与 GitHub Release（功能别名 tag 定什么号）；已全部并入 main 的四支分支（`feat/trae-contest-v1.6`、`integration/v1.6-on-v1.4.0`、`release/v1.4.0`、`docs/w5-fea-calibration`）远端清理；工位机 `--ff-only` 同步 | 用户侧发布动作（清单见 `agent_memory/progress.md`） |
 
 ## 深化拓展思考（2026-10-06 对抗审查中盘点，已实施与留档）
 
