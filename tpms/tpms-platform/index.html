@@ -1724,7 +1724,7 @@ window.addEventListener('error', function(e) {
         <div class="field">
           <div class="field-note">万能试验机 CSV/TSV（两列：应变-应力，或位移(mm)-载荷(N)）→ ISO 13314 标定：准弹性模量 / Rp0.2 / 平台应力 / 密实化应变 / 比吸能，Toe 虚拟原点自动补偿，并与当前模型 Gibson-Ashby 预测实时对标。</div>
           <input type="file" id="expfit-file" accept=".csv,.txt,.tsv" style="width:100%;font-size:.68rem;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
-          <div class="field-note" style="margin-top:6px">一键体验 ABAQUS T4 实测样本：gyroid k2 · 完整归档曲线（194–201 点） · H0=8mm · A0=64mm²：</div>
+          <div class="field-note" style="margin-top:6px">一键体验 ABAQUS T4 实测样本：gyroid k2 · 完整归档曲线 163–201 点（p70 163 / p60 201 / p50 194） · H0=8mm · A0=64mm²：</div>
           <div class="opt-row" style="grid-template-columns:repeat(3,1fr);gap:5px;margin-top:4px" aria-label="内置 ABAQUS T4 实测样本">
             <button type="button" class="opt" data-t4-demo="p70" title="载入归档 p70 位移-载荷曲线并执行 ISO 13314 反演">p70</button>
             <button type="button" class="opt" data-t4-demo="p60" title="载入归档 p60 位移-载荷曲线并执行 ISO 13314 反演">p60</button>
@@ -2102,7 +2102,7 @@ window.addEventListener('error', function(e) {
             <input type="file" id="scaffold-csv-input" accept=".csv,.txt" multiple aria-label="压缩曲线 CSV（可多选）" style="width:100%">
           </div>
           <button type="button" class="opt" id="btn-scaffold-t4-demo" style="width:100%;justify-content:center;margin-top:6px">一键加载 T4 三点实测曲线（p50/p60/p70）</button>
-          <div class="field-note" style="margin-top:4px">ABAQUS/Explicit 完整归档曲线（194–201 点）；H0=8mm、A0=64mm²，直接复用现有 ISO 13314 多曲线解析与绘图。</div>
+          <div class="field-note" style="margin-top:4px">ABAQUS/Explicit 完整归档曲线 163–201 点（p70 163 / p60 201 / p50 194）；H0=8mm、A0=64mm²，直接复用现有 ISO 13314 多曲线解析与绘图。</div>
           <div class="opt-row" style="grid-template-columns:1fr 1fr;gap:6px;margin-top:6px">
             <button class="opt" id="btn-scaffold-cmp-png">导出对比图 PNG</button>
             <button class="opt" id="btn-scaffold-cmp-md">导出汇总表 MD</button>

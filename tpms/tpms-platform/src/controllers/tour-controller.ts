@@ -46,7 +46,7 @@ const STEPS: TourStep[] = [
   {
     tag: '实测验真',
     title: 'T4 实测样本：一键 ISO 13314 验真',
-    body: '面板已自动滚到「试验曲线反演」。点 <b>p70 / p60 / p50</b> 任一键即载入 gyroid k2 · 完整归档曲线（194–201 点，H0=8mm / A0=64mm²），'
+    body: '面板已自动滚到「试验曲线反演」。点 <b>p70 / p60 / p50</b> 任一键即载入 gyroid k2 · 完整归档曲线 163–201 点（p70 163 / p60 201 / p50 194；H0=8mm / A0=64mm²），'
       + '当场完成 Toe 补偿 + ISO 13314 反演，并与当前模型的 Gibson-Ashby 预测<b>同屏对标</b>。',
     target: () => document.querySelector<HTMLElement>(T4_SAMPLE_ROW),
   },

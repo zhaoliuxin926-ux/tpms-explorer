@@ -38,6 +38,13 @@ test('内置 T4 曲线与磁盘完整归档逐行一致', () => {
   }
 });
 
+test('三条归档曲线的数据行数与产品文案口径一致（163–201 点：p70 163 / p60 201 / p50 194）', () => {
+  const counts = Object.fromEntries(
+    T4_DEMO_CURVES.map((curve) => [curve.id, dataRows(curve.displacementForceCsv).length]),
+  );
+  assert.deepEqual(counts, { p50: 194, p60: 201, p70: 163 });
+});
+
 test('三点 strain-stress CSV 严格按 H0=8mm、A0=64mm² 换算', () => {
   for (const curve of T4_DEMO_CURVES) {
     const source = dataRows(curve.displacementForceCsv).map((row) => row.split(',').map(Number));

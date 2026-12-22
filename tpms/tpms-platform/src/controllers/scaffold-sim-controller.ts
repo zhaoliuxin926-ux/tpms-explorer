@@ -429,7 +429,7 @@ function bindMultiCurveCompare(): void {
   input?.addEventListener('change', () => { void handleFiles(input.files); });
   document.getElementById('btn-scaffold-t4-demo')?.addEventListener('click', () => {
     renderCurveFiles(T4_MULTI_CURVE_FILES);
-    logScaffold('内置样本来源：sim/csv_archive/gyroid_k2_R20_p50/p60/p70_EXPL45_curve.csv；完整归档曲线（194–201 点），ε=u/8mm，σ=F/64mm²。');
+    logScaffold('内置样本来源：sim/csv_archive/gyroid_k2_R20_p50/p60/p70_EXPL45_curve.csv；完整归档曲线 163–201 点（p70 163 / p60 201 / p50 194），ε=u/8mm，σ=F/64mm²。');
   });
   document.getElementById('btn-scaffold-cmp-png')?.addEventListener('click', () => {
     const svg = chart?.querySelector('svg');
