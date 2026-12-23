@@ -137,7 +137,7 @@ const SCHEDULE = [
   ['industrial_export_audit 工业格式（GLB+3MF+VTK/VTI，25 断言）', '工业格式审计', 'industrial_export_audit.mjs'],
   ['custom_equation_audit 自定义公式沙箱（AST+AD+代码生成）', '自定义公式审计', 'custom_equation_audit.mjs'],
   ['homogenization_audit RVE 均质化+方向模量', '均质化审计', 'homogenization_audit.mjs'],
-  ['manifold_audit 非欧度规空间映射（21断言）', '流形映射审计', 'manifold_audit.mjs'],
+  ['manifold_audit 非欧度规空间映射（26断言）', '流形映射审计', 'manifold_audit.mjs'],
   ['redteam_matrix_audit 红队极端工况矩阵', '红队矩阵审计', 'redteam_matrix_audit.mjs'],
   ['webgpu_parity_audit WebGPU 数学同源（门13，119断言基线；真GPU环境+2=121——[I] WGSL真执行）', 'WebGPU 同源审计', 'webgpu_parity_audit.mjs'],
   ['periodic_rve_audit 周期性RVE/PBC（门14）', '周期RVE审计', 'periodic_rve_audit.mjs'],

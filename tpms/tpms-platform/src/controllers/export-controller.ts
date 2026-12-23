@@ -184,7 +184,7 @@ export async function runSweep(): Promise<void> {
           gradientDir: frameState.gradientDir,
         },
         generatedAt: new Date().toISOString(),
-        platform: 'TPMS Explorer v1.4.0',
+        platform: 'TPMS Explorer v1.5.0',
       };
       configs.push(config);
       frameRows.push({
@@ -697,7 +697,7 @@ export async function enterFigureMode(): Promise<void> {
     if (!rawBlob) { flashToast('配图导出失败：画布编码为空'); restore(); return; }
     if (snap.stale()) { flashToast('设计或几何已变更，请重新导出配图'); restore(); return; }
     const png = pngInsertText(new Uint8Array(await rawBlob.arrayBuffer()), {
-      Software: 'TPMS Explorer v1.4.0',
+      Software: 'TPMS Explorer v1.5.0',
       Description: `TPMS ${s.type} target ${s.porosity}% | R${snap.frame.resolution} iso ${snap.frame.iso} | ${snap.validity.status}`,
       'Mesh.Resolution': String(snap.frame.resolution),
       'Mesh.Iso': String(snap.frame.iso),
@@ -805,7 +805,7 @@ export function resolveTierIso(s: AppState, hasContainer: boolean, exact: boolea
 export function buildDesignFile(s: AppState): Record<string, unknown> {
   return {
     format: 'tpms-design/1.0',
-    platform: 'TPMS Explorer v1.4.0',
+    platform: 'TPMS Explorer v1.5.0',
     savedAt: new Date().toISOString(),
     shareUrl: buildShareURL(),
     formula: s.customFormula,
@@ -1153,7 +1153,7 @@ export async function handleExportInner(fmt: string): Promise<{ ok: boolean; ver
         const fr = sn.frame;
         const manifestBase = {
           format: 'tpms-delivery/1.0',
-          platform: 'TPMS Explorer v1.4.0',
+          platform: 'TPMS Explorer v1.5.0',
           savedAt: new Date().toISOString(),
           sizeContract: (() => {
             // 外部容器：几何按原文件毫米尺度换算。wc 域全宽 = 2d（容器最长轴占其中 0.95），

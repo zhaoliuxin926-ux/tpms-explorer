@@ -1,24 +1,27 @@
 # bugs — 问题与风险
 
-## 🔖 v1.4.0 终态与真开放项清单（2026-12-22 · 赛后规整与收口批）
+## 🔖 v1.5.0 终态与真开放项清单（2026-12-24 · v1.4.0 收口 → v1.5.0 长期打磨批）
 
-本节只列**仍未解决**的风险与待拍板决策（原句逐字保留，「【12-22】」为状态标注）。终态、下一步与队列型事项（B2、用户侧动作、低优项、版本号口径、发布）见 `progress.md` 顶部同名清单。2026-12 三节（12-04 模板反哺批 / 12-12 W5 批 / 12-20 三轮批）全文已原样归档到 `archive/bugs_2026-12-mid.md`；2026-11 及更早的各资本批未迁动，仍在下文。
+本节只列**仍未解决**的风险与待拍板决策（原句逐字保留，「【12-24】」为状态标注；下文各节条目为登记时原貌，状态以本清单为准）。上一版清单（v1.4.0 终态，2026-12-22）见提交 `33b0fd5`。终态、下一步与队列型事项见 `progress.md` 顶部同名清单。2026-12 三节（12-04 / 12-12 / 12-20）全文在 `archive/bugs_2026-12-mid.md`；2026-11 及更早的各资本批未迁动，仍在下文。
 
 ### 索引
 
-- **平台代码 / 算法**：STRUT-1、SOLVE-1（残余）、R3-2、R3-3、R3-8、R3-9（含内置圆柱容器未裁剪）、R3-7 未动两项（GLB 单位 / `misorientedEdges`）；四项算法方案 A1 / B1 / C1 / D1 等点选（progress.md A 节）。
-- **CI / 测试**：CI-2 两条遗留、CI-1 拆作业、`export_snapshot_e2e` 同样的等待写法、`schema_check` spawnSync 无 timeout、macOS 作业容量取消（间歇）、CI 的 Node 22 上单测步骤首跑未验证、Comparison Lab 回填后的主线程长任务（软件渲染下放大，观察）。
-- **标定 / 研究**：密实化段 EXPL 惯性滞后（协议升级待拍板）、p50 至 50% 仍观察不到 εd；B2 / 三点重拟合 / 用户侧动作见 progress.md B 节。
-- **待拍板**：R3-1 默认值、R3-11 `radius` 单位、R3-6 行尾、CLI 报告 meshPorosity 口径、CI-1 拆作业、CI-2 遗留；版本号口径 / 发布 / 分支清理见 progress.md D 节。
-- **跨机器 / 环境**：见 progress.md E 节（W5 记录拆两台、工位机落后与 `stash@{0}` 保留、工位机 `gh` token 失效）。
+- **平台代码 / 算法**：SOLVE-1（残余）、R3-3、R3-8、R3-7 未动两项（GLB 单位 / `misorientedEdges`）；R3-2 残余（内置圆柱壁面 ≤1 体素外凸）；R3-9 残余（自然语言助手走水平集的路径未接容器掩码；外部容器下求解器 fail-closed 的界面提示未覆盖）；【12-24 新登记】门禁对 `main.ts` 内部布局的隐式耦合（见 A 节末）。
+- **CI / 测试**：CI-2 遗留 2（Windows 作业两个重浏览器门并发）、macOS 作业容量取消（间歇）、CI 的 Node 22 上单测步骤首跑未验证、【12-23】`gcode_slicer_audit` F5/F5b 红（口径待拍板）、CI 新作业 `linux-delivery-e2e` 远端未实跑。
+- **标定 / 研究**：密实化段 EXPL 惯性滞后（协议升级待拍板）、p50 至 50% 仍观察不到 εd；【12-24 新登记】B1「T=5ms 口径不受惯性污染」只在 8 mm 的 k2 上验证，12 mm 未验证（见 B 节末）；三点重拟合见 `progress.md` B 节。
+- **待拍板**：R3-6 行尾、CLI 报告 meshPorosity 口径、CI-2 遗留 2、F5/F5b 口径、PBC 值是否入四级对标矩阵、平台是否披露各向异性；发布类见 `progress.md` D 节。
+- **跨机器 / 环境**：见 `progress.md` E 节。
 - **11 月及更早仍开放**（留在下文对应各节）：UI 屈服显示口径 50 vs 55（2026-11-29）、FVM 兜底轨双向失真（2026-11-14）、Pareto 扫描域 cs∈[2,5] 无 1（2026-10-24）、2026-10-02 修复轮后仍开放项一节、L-1~L-5 低危登记（2026-11-21）。
 
-### 本批销账（原文在 `archive/bugs_2026-12-mid.md`）
+### 本批销账（2026-12-23~24，P0–P5；原条目在下文对应各节）
 
-- **12-12 W5「Windows 50 门套件步仍红，失败门名未确认」（run 48983513030，`f0f970a`）**：由 12-21 CI-2 查明为慢 runner 上 `run_all` + `harness_ui_check` 的水平集步骤超时，`4c0df61` 重标定后 main 的 Windows 作业连续通过（#525 第 1 次 / #526 / #527）。**未确认**：该 run 自己的失败门名始终没有从 artifact 日志直接读到（工位机 `gh` token 失效），归因依据是同系 main 的机制与修复后的转绿。
-- **CI-3**（`build_binding_e2e` B7，`341a5a2`）与 **CI-4**（B2，`5d91ec1`）：已随 `7d3d97f` 进入 main。**CI-1** 的「远程 CI 未跑」：已跑通多次。
-- 第一轮四项发现、`schema_check` 旧红灯、UI-1 / UI-2 / MESH-1 / SCRIPT-1 / CYL-1 / CLOSED-1、R3-4 / R3-5 / R3-7（头注）/ R3-10、DC 因果验证（W5 已跑）、p2 缺省名（`f0f970a`）、FANS 驱动器三坑。
-- 本批：内置 T4 样本点数文案「194–201 点」（4 处改正为「163–201 点（p70 163 / p60 201 / p50 194）」+ 单测钉）；Comparison Lab `applyState`「未调 `scheduleHdUpgrade()`」的读码观察——合并后的 `scheduleRebuild(false)` 已内置升档（`main.ts:2880`），实测回填后收敛到高清档，**不是缺陷**；3 套平台单测未接入门禁——已接入 `ci.yml`。
+- **P0**：`v1.4.0` 附注 tag 打在 `33b0fd5` 并推送；4 条已合并分支（本地 + 远端）删除；工位机 `--ff-only` 同步到 `33b0fd5`。
+- **P1 `8097fa0`**：STRUT-1 孤儿顶点紧缩；R3-2 容器壁外凸（外部容器）；C1 圆柱容器短边焊接。
+- **P3 `ff35c81`**：CI-1 拆独立作业 `linux-delivery-e2e`；CI-2 遗留 1（桥请求 60 → 180 s）；`export_snapshot_e2e` 同样的等待写法；`schema_check` 超时可覆写；宿舍机上不稳的浏览器专项加固（`wizard_card_check`、`build_binding_e2e` B7、`export_snapshot_e2e`、`scale_ui_e2e`）；Comparison Lab 回填后的主线程长任务。
+- **P2 `f7aba4b`**：R3-9 容器掩码水平集（内建立方 / 内置圆柱 / 外部 STL 容器）；R3-11 `radius` 改真 mm 语义（D2 取 (a)）；CLI 物理尺度缺省告警（D4：保留 `periods` 默认）。四项算法方案 A1 / B1 / C1 / D1 全部落地；R3-1 默认值随 D4 结案（是否切默认留待下一个大版本）。
+- **P4 `153b5fa`**：B2 k3 收敛单点实跑——「适用域 k≥2」**不升级**（同口径 EXPL 下 k3 的 E\* 较 k2 高 5.4%，门槛 3%）；明细 `docs/fea-calibration.md`「B2 k 收敛单点实跑」。
+- **P5**（账本所在提交）：`main.ts` 5,261 → 3,727 行（三个控制器模块）；v1.5.0 升版与发行说明；门禁两处定位锚同步。
+- **【12-24 已修·过程缺陷】P5 受控抽出的落点错误**：生成脚本把宿主注入语句插进了对象字面量的方法体内（tsc 合法、加载期不执行），由一次性的卡片冒烟 A/B 对拍抓到（旧部署物成功、新构建报 `Cannot read properties of undefined (reading 'loadExperimentalFit')`），改为按内容定位 + AST 顶层语句断言后从备份重新生成，24/24 字段一致。教训见 `progress.md` 教训索引。
 
 ## 一、已定案边界（非缺陷 · 不可修或超范围 · 披露在案）
 
@@ -93,11 +96,15 @@
 
   8 次网格运行全部水密门未过（退出 3：开放边 0、非流形边 84–141）。层切与体素计数两列稳定（孔隙率 ≈ 0.60），**网格体积本身随分辨率漂移**——与 SOLVE-1（非闭合网格的割线校正反馈不可信；各档 iso 落点 −0.299～−0.354）同根，R3-3 球壳非水密同类。F5 只在 R64 单点取样，P1 前的通过含巧合成分，P1 的壁面取点改变了这个采样点。另：审计计数 `misorientedEdges` 在 P1 后由 0 变为 78（R64）/ 36（R96）；按 R3-7 披露它是索引空间、定向前观测，但它与网格体积偏低同向出现，是否为直接原因**未确认**。**待拍板**：(a) 维持现状（门禁红，等 SOLVE-1 / 球壳非水密根治）；(b) 网格非水密（退出 3）时改以体素计数体积为参照（层切 vs 体素计数偏差 0.04%–1.17%），mesh 对拍留给水密容器用例；(c) 调容差——不建议（单点容差对这种量级的漂移没有判别力）。本轮未改判据、未改 P1 代码。
 
+- **【12-24 新登记·披露】门禁对 `main.ts` 内部布局的隐式耦合**：`manifold_audit` 用段头注释给 `applyGeometry` 的源码区间定界、`parity_math` 把 `main.ts` 与控制器源码拼成合集查字符串——都是按文本位置读源码的门。P5 搬迁后两处定位锚各红一次（25/1、336/1），已同步（`applyGeometry` 改按函数自身闭合括号定界；合集并入 `build-orchestrator.ts`），断言内容不变。同类耦合是否还有别处未系统排查——最终工作树上 50 门套件 49/50（唯一红项是 F5/F5b）是仅有的一次整体验证；以后再搬 `main.ts` 里的代码，先 grep `tpms/.verify/` 里读它的门。
+
 ### B. 标定 / 研究（`sim/`）
 
 - **【开放·方法学】密实化段 EXPL 数据带惯性滞后**：顶/底反力平衡门（压缩模板门 2，`sim/p2_force_balance.py`）在 p70→60% 的 Run B 判 WARN——37.8–41.5% 应变段顶面反力比底面高至瞬时力 9.6%（持续段非尖峰），而 KE/IE 全程 <1.6%。质量缩放 66–118× 下试样加速是根因；顶面反力口径使 εd 偏小（顶面 0.498 / 顶底均值 0.547）。**现行三点标定（≤45%、平台窗 [20,40]）不受影响**（Run A 门 PASS 2.98%）；出"密实化级"数据须加长 T（模板 0.10/s）或降质量缩放，或取顶底均值。T4 EXPL 提取器只取 NSET_TOP 反力（p2_extract_csv.history_curve 对全部顶点 history 求和——若将来加底面 history 输出须先按节点集过滤）。
 
 - **【登记·密实化】p50 至 50% 仍观察不到 εd**：fit-batch 判 not-observed（η 极值仍在末点），σ(50%)=27.5 MPa 已达平台 1.63 倍；p50 定 εd 需跑到 >50%。本例 40–50% 段顶/底反力滞后均值 0.66%、max 1.34%（PASS），未出现 p70 Run B 38–41% 上翘段的惯性滞后（WARN 5.84%）——滞后是否孔隙率相关未验证（未确认）。
+
+- **【12-24 新登记·B2】B1「T=5ms 口径不受惯性污染」的适用范围**：B1 的加载时间敏感性（T=10/20 ms 对照）只在 8 mm 的 k2 p70 上做过。B2 的 k3（12 mm）同口径运行弹性窗 KE/IE 24.73%/44.36%（k2 p60 为 11.27%/20.09%），无 DC 运行在 43.6% 截断点前出现反力平衡 WARN（lag 7.29% 峰值 @ ε=0.426）；k3 相对 k2 的 E\* / Rp0.2 / σpl 同向偏高 4–6%，与刚度侧周期均质化分析对 T4 口径的预期方向相反。12 mm 试样是否需要更长加载时间未验证；明细 `docs/fea-calibration.md`「B2 k 收敛单点实跑」。
 
 ### C. CI / 测试
 
@@ -113,6 +120,8 @@
 - **【12-22 新登记】macOS 作业被 GitHub 容量取消（间歇）**：main run 51042052826（#526，`7d3d97f`）的 macOS 作业排队 15 min 后被取消（注解「The job was not acquired by Runner of type hosted even after multiple attempts」「Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times」）；Ubuntu / Windows 两个作业通过，但整 run 被判 failure，README 徽章转红。下一次 #527 排队 5 min 后拿到 runner，三平台通过。处置：用户在网页「Re-run failed jobs」；判红前先逐作业读 conclusion。另：workflow 带 `concurrency.cancel-in-progress`，往 main 推送会取消同 ref 在跑的 run。
 - **【12-22 新登记】单测步骤在 CI 的 Node 22 上首跑未验证**：`ci.yml` 新步骤「Platform unit tests (node:test)」只在宿舍机 Node 26.3.1 实跑过（14 / 14）。它依赖 Node 原生类型剥离（22.18 起默认开启）与 `module.registerHooks`（22.15 起）；CI 的 `node-version: 22` 取最新 22.x，预期可用，但未实测。首推后若该步红，先看是否 Node 版本 / 类型剥离报错。
 - **【12-22 新登记·观察】Comparison Lab「回填到 3D 视口」后的主线程长任务（软件渲染下放大；未修，src 批待拍板）**：宿舍机 Chrome 159 + Playwright 的 SwiftShader 软件渲染参数（`--use-angle=swiftshader`；renderer 实测 `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))`）下，回填后主线程卡住约 30–45 s，三次运行量级一致——Gyroid · P60（高清帧 11.8 万三角）≈ 30 s、Diamond · P60（14.2 万）≈ 35 s、Octet 桁架 · P60（20.2 万）≈ 42 s；期间回填按钮禁用（`restoring`）、对比台抽屉的 CSS 过渡不推进、截图与点击超时。**对照**：同量级设计改为手动改参（孔隙率 75→62、切族 gyroid→diamond），L2 + 高清 + 同 R 割线校正三次构建 2–4 s 内 settled，主线程卡顿 ≤ 2 s。**剖析**（CDP `Profiler`，5 ms 采样；一次回填 wall 41.4 s，其中 (idle) 13.5 s）：`toDataURL` 10.8 s、`getShaderInfoLog` 10.6 s、`getProgramInfoLog` 4.8 s——约 26 s 花在同步 WebGL 往返上，重建本身 2.1 s 已 settled。**归因**：回填路径的 `captureThumbnail()`（`composer.render()` + `drawImage(WebGL 画布)` + 480 宽 `toDataURL`）及其触发的着色器程序编译 / 链接状态查询（页面空闲时单独计时：`drawImage` 12 ms、`toDataURL` 2.5 s）。**未确认**：真 GPU 上的耗时（未测，预期百毫秒级）；`getShaderInfoLog` 的具体调用点未逐行读码核对。读数与帧档位不受影响（终态仍为高清档）。**处置方向**：缩略图抓取改为等一帧后再做并换异步编码（`OffscreenCanvas.convertToBlob`）；评估生产构建关闭 `renderer.debug.checkShaderErrors`。
+
+- **【12-24 新登记·建议】卡片冒烟对拍未纳入常驻门禁**：P5 受控抽出的落点错误（见顶部「本批销账」）tsc 与逐字符对拍都查不出，靠一次性的「旧部署物 vs 新构建」卡片冒烟 A/B（7 张卡的结果文本 + canvas 像素哈希，24 个字段）抓到；该脚本未入库。是否收编为常驻门（或并入 `build_binding_e2e`）待拍板。另：CI 新作业 `linux-delivery-e2e` 在本机同序实跑 10/10，但远端未实跑（本地提交未推送）。
 
 ### D. 待拍板
 

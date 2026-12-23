@@ -238,7 +238,7 @@ export function generateJSONSidecar(
     container: prov.container,
     meshHash,
     reproducibility: {
-      platform: 'TPMS Explorer v1.4.0',
+      platform: 'TPMS Explorer v1.5.0',
       url: shareUrl ?? window.location.href,
       ...(prov.container ? {
         requiresContainerFile: true,

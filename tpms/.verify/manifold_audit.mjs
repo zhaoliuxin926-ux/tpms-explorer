@@ -261,7 +261,10 @@ console.log('\n[F] 主线程缓存保持未映射规范几何');
 
   const mainSrc = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
   const begin = mainSrc.indexOf('function applyGeometry(');
-  const end = mainSrc.indexOf('// ── Worker 回调', begin);
+  // 区间 = applyGeometry 函数本体（到其顶格闭合 `}`）。v1.5.0 P5 起其后的「Worker 回调」段已整体移入
+  // controllers/build-orchestrator.ts，不再以段头注释定界；下方钉住的 6 处写法一字未变。
+  const close = begin >= 0 ? mainSrc.indexOf('\n}', begin) : -1;
+  const end = close >= 0 ? close + 2 : -1;
   const applySrc = begin >= 0 && end > begin ? mainSrc.slice(begin, end) : '';
   // 【R3-11】调用处先把界面 mm 半径换算到 wc 域（manifoldConfigInWc），再以 wc 配置调 mapGeometry——两行一并钉住
   const clonesCanonicalArrays = applySrc.includes('renderPositions = positions.slice();')

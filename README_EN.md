@@ -2,7 +2,7 @@
 
 > **English** · [中文](README.md)
 
-![release](https://img.shields.io/badge/release-v1.4.0-2563eb)
+![release](https://img.shields.io/badge/release-v1.5.0-2563eb)
 [![CI](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhaoliuxin926-ux/tpms-explorer/actions/workflows/ci.yml)
 ![platform](https://img.shields.io/badge/CI%20matrix-Ubuntu%20%C2%B7%20Windows%20%C2%B7%20macOS-8b5cf6)
 
@@ -70,6 +70,7 @@ Reproduce (GLM Coding Plan subscription — the Anthropic-compatible channel, se
 - **Bone-scaffold research loop**: morphometry pore/wall histograms (P50 + 300–800 μm band) · gradient/hybrid CLI pass-through with fail-closed guards · one-click FEA/CFD case packs · Gmsh QC · multi-curve ISO 13314 comparison, plus a **3-minute scenario wizard** and **T4 measured calibration bands** (ABAQUS EXPL + COMSOL/OpenFOAM dual fluid anchors) on the UI.
 - **Engineering walkthrough set (December 2026)** — four additions to the engineering workstation: a **60-second guided tour** (top-bar button; opening `platform/?tour=1` starts it; five steps from live rebuild → scenario wizard → multi-configuration comparison → T4 verification → report & export; Esc exits at any time) · **Comparison Lab** (top bar "多构型对比"): up to four configuration snapshots side by side with viewport thumbnails, a five-axis normalised radar chart (E* / Rp0.2 / permeability / Sv / porosity) and a performance matrix that flags the best value in each row; one-click classic set (Gyroid / Diamond / Octet at P60); white-background PNG / CSV export and copy-as-Markdown; any snapshot restores to the 3D viewport and converges to the HD tier exactly like a manual parameter change · **built-in ABAQUS T4 measured curves** (p50 / p60 / p70 in the experimental-curve panel): the complete archived displacement–force curves of gyroid k2 — 163–201 points (p70 163 / p60 201 / p50 194), H0 = 8 mm, A0 = 64 mm² — fitted in one click under ISO 13314 and set against the Gibson–Ashby prediction of the current model · **research design report card** (top bar "科研报告"): 3D screenshot, parameter table, proxy readouts, T4 calibration reference bands, the 300–800 μm bone-ingrowth band, honesty-boundary notes and a reproduction URL on one page; exports a self-contained printable HTML report or a summary PNG.
 - **Engineering delivery consistency (v1.4.0)**: an offline acceptance tool for scenario reports and exported packages (`tpms/agent/check-delivery.mjs`, see [OFFLINE_DELIVERY_CHECK.md](docs/OFFLINE_DELIVERY_CHECK.md)) · a reading-validity label next to the on-screen readout (preview estimate / HD closed or open mesh / delivery-accepted / audit-failed) · explicit sample width decoupled from the period count, with consistent metrics across the UI, JSON, BibTeX and the delivery package · corrected millimetre scale for external STL containers and one formal export snapshot (`formalSnapshot`) shared by every official format · CLI `--physical-scale periods|container`. Details: [v1.4.0 release notes](docs/releases/RELEASE_NOTES_v1.4.0.md).
+- **Geometry semantics close-out (v1.5.0)**: level-set topology optimisation now runs inside the built-in cylinder and external STL containers (a domain mask keeps everything outside the container as fixed air) · the "bend radius R (mm)" control is now interpreted as true millimetres and converted to the working-coordinate domain before mapping (default 3 mm, range 1–200 mm) · the CLI prints a single stderr warning when `--container-mesh` is used without an explicit `--physical-scale` · fixes: orphan vertices left behind by strut welding no longer break the delivery mesh hash, the container-wall bulge on a 20 mm shell drops from +0.09–0.44 mm to ≤ 0.03 mm, the watertight unlock rate of cylinder containers rises from 18.5 % to 29.6 %, and Comparison Lab backfill no longer blocks the main thread. Details: [v1.5.0 release notes](docs/releases/RELEASE_NOTES_v1.5.0.md).
 
 ## Quick start
 
@@ -106,7 +107,7 @@ The 50-gate badge is not a claim — these two commands let you watch the gate s
 ## Quick links
 
 - [QUICKSTART](docs/QUICKSTART.md) — 5-minute first STL
-- [Release notes v1.4.0](docs/releases/RELEASE_NOTES_v1.4.0.md) — engineering delivery consistency + engineering walkthrough set (a snapshot in time; earlier versions live under `docs/releases/`)
+- [Release notes v1.5.0](docs/releases/RELEASE_NOTES_v1.5.0.md) — geometry semantics close-out, geometry/delivery fixes and the k3 convergence check (a snapshot in time; earlier versions live under `docs/releases/`)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — gates & PR checklist
 - [ROADMAP](docs/ROADMAP.md) — decided directions & explicit non-goals
 - [SECURITY.md](SECURITY.md) — vulnerability reporting
