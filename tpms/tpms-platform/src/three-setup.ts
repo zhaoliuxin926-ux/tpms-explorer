@@ -100,6 +100,9 @@ export function initThree(container: HTMLElement): ThreeContext {
     stencil: false,
     preserveDrawingBuffer: true,
   });
+  // 生产构建关闭同步着色器错误回读（getShaderInfoLog / getProgramInfoLog），
+  // 避免在软件渲染或切换材质时触发 10–15 s 主线程阻塞；开发态保留检查以便排错。
+  renderer.debug.checkShaderErrors = !import.meta.env.PROD;
   renderer.localClippingEnabled = true;
   renderer.setClearColor(0x080a0f, 1);
   renderer.setSize(container.clientWidth, container.clientHeight);

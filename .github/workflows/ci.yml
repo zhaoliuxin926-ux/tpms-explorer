@@ -130,34 +130,8 @@ jobs:
       # 弃用 `| tee`：GH bash 自带 -e -o pipefail，长输出下 tee 偶发 EPIPE 会让全绿套件
       # 被判 exit 1（2026-09-24~28 连续四天随机平台假红实录，macOS #216 日志 45/45 全绿
       # 但步骤 exit 1 实锤）。输出直落文件 + 完整日志进 artifact + 尾部内联展示。
-      # 【2026-12-20 显式尺寸与交付一致性批】后四行为独立专项，不进 run_ci_suite 的 SCHEDULE（主套件门数不变）：
-      #   check_delivery_test  交付验收工具故障注入 + 场景报告力学语义（纯 Node）
-      #   delivery_zip_e2e     真实浏览器下载的交付包 → check-delivery --zip（含显式总宽≠周期数的新包与错误指标负例）
-      #   scale_consistency    尺度一致性矩阵：CI 只跑代表性子集 TPMS_SCALE_QUICK=1（R48）；
-      #                        本地完整矩阵不带该变量（R48+R96，约 5 分钟/18 核，可加 TPMS_SCALE_CSV=<路径> 导出）
-      #   scale_ui_e2e         显式总宽的界面链路（缓存命中/导出重建/下载期改参取消/推荐链写回）
-      # 浏览器专项跑在本步之前的 CI 本地构建副本 docs/platform 上（默认部署物；TPMS_E2E_DEPLOY 可改指隔离构建）。
-      # 【2026-12-20 第三轮 外部容器尺寸与导出一致性】同为独立专项，不进 run_ci_suite 的 SCHEDULE（主套件门数不变）：
-      #   mesh_container_units_check  外部容器尺度换算（wc↔mm / 包络 / 孔弹与热导解析预测 / 序列化往返）：
-      #                        CI 只跑短回归 TPMS_CONTAINER_QUICK=1（本地约 80–100 s）；本地完整矩阵不带该变量（49 项，约 6–10 分钟/18 核）
-      #   build_binding_e2e   重建请求绑定（割线校正回原 R / 旧结果重放与伪造 / 回访缓存零 Worker 请求 / 全程无降档，13 例，本地约 2.5–4 分钟）
-      #   export_snapshot_e2e 正式导出快照（两种导出顺序一致 / 下载期改参与换容器取消 / 非水密拦截 / 20 mm 外部壳 STL 独立积分
-      #                        与其余网格类格式读回 / 体素类与脚本分支拒绝导出，14 例，本地约 7–8 分钟）
-      #                        （时长为 18 核工位机本地实测）
-      - name: Reproducible scenario and export contract smoke tests
-        if: runner.os == 'Linux'
-        run: |
-          node tpms/.verify/scenario_contract_check.mjs
-          node tpms/.verify/wizard_card_check.mjs
-          node tpms/.verify/delivery_consistency_check.mjs
-          node tpms/.verify/check_delivery_test.mjs
-          node tpms/.verify/delivery_zip_e2e.mjs
-          TPMS_SCALE_QUICK=1 node tpms/.verify/scale_consistency_check.mjs
-          node tpms/.verify/scale_ui_e2e.mjs
-          TPMS_CONTAINER_QUICK=1 node tpms/.verify/mesh_container_units_check.mjs
-          node tpms/.verify/build_binding_e2e.mjs
-          node tpms/.verify/export_snapshot_e2e.mjs
-
+      # 注：Linux 10 项交付与浏览器专项已拆入下方并行作业 `linux-delivery-e2e`（CI-1 闭环），
+      # 主套件 `run_ci_suite` 门数保持不变。
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform
         # Windows 2 核 runner 上 4 路 Chromium 并发争抢拖慢 run_all（CI #520 撞 60m 门超时）→ 限 2
@@ -184,3 +158,61 @@ jobs:
             tpms/tpms-platform/ci_gates_${{ matrix.os }}.log
           if-no-files-found: ignore
           retention-days: 7
+
+  # 【CI-1 闭环】Linux 10 项交付与浏览器专项拆为独立并行作业，与 50 门 `test` 作业同时启动，
+  # 将单次 push 的 Linux 总等待时间从 ~65 min 压半至 ~30–35 min（主套件 run_ci_suite 门数不变）：
+  #   scenario_contract_check / wizard_card_check / delivery_consistency_check / check_delivery_test /
+  #   delivery_zip_e2e / scale_consistency_check (TPMS_SCALE_QUICK=1) / scale_ui_e2e /
+  #   mesh_container_units_check (TPMS_CONTAINER_QUICK=1) / build_binding_e2e / export_snapshot_e2e
+  linux-delivery-e2e:
+    name: ubuntu-latest · delivery & E2E (10 checks)
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tpms/tpms-platform/package-lock.json
+
+      - name: Install dependencies
+        working-directory: tpms/tpms-platform
+        run: npm ci
+
+      - name: Cache playwright browsers (linux)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.61.1-${{ runner.os }}
+
+      - name: Install playwright (UI gates)
+        working-directory: tpms/.verify
+        run: npm install --no-save --no-package-lock playwright@1.61.1
+
+      - name: Build
+        working-directory: tpms/tpms-platform
+        run: npx vite build
+
+      - name: Deploy docs/platform (CI-local copy)
+        run: |
+          rm -rf docs/platform
+          cp -r tpms/tpms-platform/dist docs/platform
+          find docs/platform -name "*.map" -delete || true
+
+      - name: Reproducible scenario and export contract smoke tests
+        run: |
+          node tpms/.verify/scenario_contract_check.mjs
+          node tpms/.verify/wizard_card_check.mjs
+          node tpms/.verify/delivery_consistency_check.mjs
+          node tpms/.verify/check_delivery_test.mjs
+          node tpms/.verify/delivery_zip_e2e.mjs
+          TPMS_SCALE_QUICK=1 node tpms/.verify/scale_consistency_check.mjs
+          node tpms/.verify/scale_ui_e2e.mjs
+          TPMS_CONTAINER_QUICK=1 node tpms/.verify/mesh_container_units_check.mjs
+          node tpms/.verify/build_binding_e2e.mjs
+          node tpms/.verify/export_snapshot_e2e.mjs

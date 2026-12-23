@@ -498,9 +498,19 @@ try {
 
   // ───────────── X5 20 mm 外部壳 → STL / 3MF / ZIP → 换容器取消 → 移除 → 普通 10 mm ─────────────
   const shell20 = boxStl(20, 20, 20), box30 = boxStl(30, 30, 30);
+  // 与 build_binding_e2e B7 同源：先记录上传前的状态行，等待状态行离开旧文本后再包含「已启用」；
+  // 等待上限 150 s（容器 SDF 在慢机上实测约 42 s、偶发超 60 s，2026-12-23 与 B7 同步抬高）
   const upload = async (p, buf, name) => {
+    const prev = await p.evaluate(() => document.getElementById('meshcont-status')?.textContent ?? '');
     await p.setInputFiles('#meshcont-file', { name, mimeType: 'application/octet-stream', buffer: buf });
-    await p.waitForFunction(() => (document.getElementById('meshcont-status')?.textContent ?? '').includes('已启用'), undefined, { timeout: 60_000 });
+    await p.waitForFunction(
+      (before) => {
+        const t = document.getElementById('meshcont-status')?.textContent ?? '';
+        return t !== before && t.includes('已启用');
+      },
+      prev,
+      { timeout: 150_000 },
+    );
   };
   const D20 = 10 / 0.95;   // domain.scale = 最长轴半宽 / 0.95
   let x5aSpan = null;      // X5a 的二进制 STL 跨度：X5d 其余网格类分支的对照基准
@@ -618,13 +628,21 @@ try {
     });
     await click(page2, '.xm-item[data-export="pkg"]');
     await page2.waitForFunction(() => window.__digestReached, undefined, { timeout: 120_000 });
+    const prevStatus = await page2.evaluate(() => document.getElementById('meshcont-status')?.textContent ?? '');
     await page2.setInputFiles('#meshcont-file', { name: 'box30.stl', mimeType: 'application/octet-stream', buffer: box30 });
     await page2.evaluate(() => window.__releaseDigest());
     await page2.waitForFunction(() => (document.getElementById('toast')?.textContent ?? '').includes('请重新导出交付包'), undefined, { timeout: 30_000 });
     await delay(2500);
     assert.equal(downloads.length, before, `换容器后不得产出旧容器的交付包，实际 ${downloads.slice(before).map((d) => d.name).join(', ')}`);
     await page2.evaluate(() => Object.defineProperty(crypto.subtle, 'digest', { configurable: true, value: window.__origDigest }));
-    await page2.waitForFunction(() => (document.getElementById('meshcont-status')?.textContent ?? '').includes('已启用'), undefined, { timeout: 60_000 });
+    await page2.waitForFunction(
+      (beforeText) => {
+        const t = document.getElementById('meshcont-status')?.textContent ?? '';
+        return t !== beforeText && t.includes('已启用');
+      },
+      prevStatus,
+      { timeout: 150_000 },
+    );
     await settle(page2, 2500);
     const pkg = await readZip(page2, 'x5b.zip');
     assert.ok(pkg.manifest.container.extentsMm.every((v) => Math.abs(v - 30) <= 1e-6), `重新导出应为新容器（30 mm）：${pkg.manifest.container.extentsMm}`);

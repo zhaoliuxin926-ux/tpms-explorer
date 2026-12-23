@@ -53,6 +53,18 @@ try {
   await page.locator('#wizard-overlay.show').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('#wizard-overlay.show').waitFor({ state: 'hidden' });
+  // 暂停后台自动旋转：SwiftShader 软件 WebGL 下常驻重绘（k=5 R89 约 29.8 万三角）会抢占合成器线程，
+  // 导致 Playwright 点击 #wiz-prev / #wiz-next 在 performing click action 处卡死 30 s。
+  await page.evaluate(() => {
+    const rot = document.getElementById('btn-rotate');
+    if (rot?.classList.contains('on')) rot.click();
+  });
+  const waitBuildSettled = async () => {
+    await page.waitForFunction(() => {
+      const ds = document.getElementById('stat-toggle')?.dataset;
+      return !ds || !('buildState' in ds) || ds.buildState === 'settled';
+    }, undefined, { timeout: 90_000 });
+  };
   // Use the project's button to reopen even if an onboarding panel intercepts a physical click.
   await page.locator('#btn-wizard').evaluate(el => el.click());
   await page.locator('#wizard-overlay.show').waitFor();
@@ -67,6 +79,7 @@ try {
   for (const line of await candidates.allTextContents()) assert.match(line, /单胞\s*=\s*4\.8\s*mm/);
   await go();
   assert.equal(await page.locator('#cell-size').inputValue(), '5');
+  await waitBuildSettled();
   // Unsupported geometries must also return a truthful report rather than hanging.
   const check = page.getByRole('button', { name: /一键制造检查/ });
   const outcome = page.locator('#wizard-body .wcheck-row').first();
@@ -80,7 +93,10 @@ try {
   console.log('PASS ISO 24 mm / 5 周期 → 单胞 4.8 mm；同参复检可返回');
   await go();
   assert.match(await page.locator('#wizard-body').textContent(), /单胞\s*4\.8\s*mm/);
-  await back(); await back(); await back();
+  await back();
+  await waitBuildSettled();
+  await back();
+  await back();
   await page.getByRole('button', { name: /流体换热多孔芯/ }).click();
   await field('比表面积下限').fill('12');
   await go(); await scan();

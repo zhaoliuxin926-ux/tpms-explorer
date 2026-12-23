@@ -543,10 +543,52 @@ window.addEventListener('load', () => {
 // 空闲（无自动旋转、阻尼已静止、无交互）时彻底停止 RAF，省 GPU；
 // controls.update() 返回 true（阻尼/自动旋转仍在推进）则自动续帧。
 let rafScheduled = false;
+/** 按需渲染暂停计数（缩略图抓取期间 >0）：requestRender 只登记不排帧，让 GPU 侧在途帧排空后再读回画布 */
+let renderHold = 0;
+let renderHeldPending = false;
 function requestRender(): void {
+  if (renderHold > 0) { renderHeldPending = true; return; }
   if (rafScheduled) return;
   rafScheduled = true;
   animId = requestAnimationFrame(renderFrame);
+}
+/**
+ * 暂停按需渲染执行 async fn，结束后恢复：期间被拦下的渲染请求合并成恢复后的一帧。
+ * 读回 WebGL 画布（缩略图抓取）前使用——见 bindCompareLab.captureThumbnail。
+ */
+async function withRendersHeld<T>(fn: () => Promise<T>): Promise<T> {
+  if (rafScheduled) { cancelAnimationFrame(animId); rafScheduled = false; renderHeldPending = true; }
+  renderHold++;
+  try {
+    return await fn();
+  } finally {
+    renderHold--;
+    if (renderHold === 0 && renderHeldPending) { renderHeldPending = false; requestRender(); }
+  }
+}
+/**
+ * 等 GPU 侧在途渲染完成：WebGL2 fence 非阻塞轮询（clientWaitSync 超时 0 立即返回），
+ * 主线程在等待期间保持可响应。软件渲染（SwiftShader）下一帧重光栅化是 10 s 级——直接
+ * drawImage / toDataURL 读回画布会同步等 GPU 队列排空，主线程整段冻结。
+ * 不支持 fence 或等待超过 timeoutMs 时直接返回（退化为同步读回，行为同修前）。
+ */
+async function waitForGpuIdle(renderer: THREE.WebGLRenderer, timeoutMs = 120_000): Promise<void> {
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  if (!gl || typeof gl.fenceSync !== 'function' || typeof gl.clientWaitSync !== 'function') return;
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return;
+  gl.flush();
+  const t0 = performance.now();
+  try {
+    for (;;) {
+      const status = gl.clientWaitSync(sync, 0, 0);
+      if (status !== gl.TIMEOUT_EXPIRED && status !== gl.WAIT_FAILED) return;
+      if (performance.now() - t0 > timeoutMs) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    }
+  } finally {
+    gl.deleteSync(sync);
+  }
 }
 function renderFrame(): void {
   rafScheduled = false;
@@ -663,16 +705,52 @@ bindCompareLab({
     scheduleRebuild(false);
     return rebuilt;
   },
-  captureThumbnail: () => {
-    ctx.composer.render();
+  captureThumbnail: async () => {
+    // 【2026-12-23 P3】读回画布前先暂停按需渲染（自转 / 渐入不再续帧）并同步下发当前几何的一帧，再用 fence 非阻塞等
+    // GPU 把这一帧画完，最后才 drawImage + 异步编码。软件渲染下一帧重光栅化是 10 s 级：直接读回（toDataURL /
+    // drawImage→convertToBlob 的首段同步 flush）要等 GPU 队列里积压的 2–3 帧全部画完，主线程整段冻结；
+    // 真实 GPU 上 fence 立即信号，开销可忽略。页面不可见时 rAF 不触发，沿用同步渲染后直接读回。
+    if (document.hidden) {
+      ctx.composer.render();
+    } else {
+      await withRendersHeld(async () => {
+        renderFrame();
+        await waitForGpuIdle(ctx.renderer);
+      });
+    }
     const source = ctx.renderer.domElement;
-    const thumbnail = document.createElement('canvas');
-    thumbnail.width = 480;
-    thumbnail.height = Math.round(480 * source.height / source.width);
-    const context = thumbnail.getContext('2d');
-    if (!context) throw new Error('缩略图 Canvas 2D 不可用');
-    context.drawImage(source, 0, 0, thumbnail.width, thumbnail.height);
-    return thumbnail.toDataURL('image/png');
+    const width = 480;
+    const height = Math.max(1, Math.round(width * source.height / Math.max(1, source.width)));
+    let blob: Blob;
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const offscreen = new OffscreenCanvas(width, height);
+      const context = offscreen.getContext('2d');
+      if (!context) throw new Error('缩略图 OffscreenCanvas 2D 不可用');
+      context.drawImage(source, 0, 0, width, height);
+      blob = await offscreen.convertToBlob({ type: 'image/png' });
+    } else {
+      const thumbnail = document.createElement('canvas');
+      thumbnail.width = width;
+      thumbnail.height = height;
+      const context = thumbnail.getContext('2d');
+      if (!context) throw new Error('缩略图 Canvas 2D 不可用');
+      context.drawImage(source, 0, 0, width, height);
+      blob = await new Promise<Blob>((resolve, reject) => {
+        thumbnail.toBlob(
+          (value) => (value ? resolve(value) : reject(new Error('缩略图 PNG 编码失败'))),
+          'image/png',
+        );
+      });
+    }
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string' && reader.result.length > 0) resolve(reader.result);
+        else reject(new Error('缩略图 Data URL 为空'));
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('缩略图编码读取失败'));
+      reader.readAsDataURL(blob);
+    });
   },
 });
 bindReportExport({

@@ -9,7 +9,7 @@
 // 运行: node schema_check.mjs
 // 快检: node schema_check.mjs --fast   （跳过几何探针，只跑契约/静态/拒收；面试前 ~30s 刷新）
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync, existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -19,13 +19,27 @@ const CLI = join(HERE, 'tpms.mjs');
 const schema = JSON.parse(readFileSync(join(HERE, 'tools.schema.json'), 'utf8'));
 const FAST = process.argv.includes('--fast');
 
+// 启动前清理上次异常中断残留的 _schema_tmp_* 临时文件（防止脏环境或旧 STL 干扰本轮探针）
+function cleanupSchemaTemps() {
+  for (const f of readdirSync(HERE)) {
+    if (f.startsWith('_schema_tmp_')) {
+      try { unlinkSync(join(HERE, f)); } catch { /* 忽略 */ }
+    }
+  }
+}
+cleanupSchemaTemps();
+
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log('PASS', n); };
 const bad = (n, i = '') => { fail++; console.log('FAIL', n, i); };
-// 超时 600s：CI runner 2 核 + run_ci_suite JOBS=4 资源争抢下，重探针（gyroid R96 k12
-// 本地 15s / fcks R120 系列）实测间歇性超 300s——挂哪个门看调度运气（2026-09-28/29
+// 超时 600s（可通过 TPMS_SCHEMA_TIMEOUT_MS 覆写）：CI runner 2 核 + run_ci_suite JOBS=4 资源争抢下，
+// 重探针（gyroid R96 k12 本地 15s / fcks R120 系列）实测间歇性超 300s——挂哪个门看调度运气（2026-09-28/29
 // Windows 三连挂漂移实录）。超时 kill 的指纹 = stderr 空 + 状态非零。
-const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 600_000 });
+const RUN_TIMEOUT_MS = (() => {
+  const n = Number(process.env.TPMS_SCHEMA_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 600_000;
+})();
+const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
 const tool = (n) => schema.tools.find((t) => t.name === n);
 
 // ── 1. schema 结构 ──
@@ -546,9 +560,8 @@ function existsBridgeDesign(work) {
 }
 
 function tmpOut() { return join(HERE, `_schema_tmp_${process.pid}.stl`); }
-// 清理探针 STL
-import { unlinkSync } from 'node:fs';
-for (const f of readdirSync(HERE)) if (f.startsWith('_schema_tmp_')) { try { unlinkSync(join(HERE, f)); } catch { /* 忽略 */ } }
+// 清理探针临时文件
+cleanupSchemaTemps();
 
 console.log(`\nSCHEMA-CHECK ${pass} PASS / ${fail} FAIL`);
 // pass 下限守卫（2026-09-06 终审补：恒真断言专项口径——断言被集体中和/跳过时不得绿灯）

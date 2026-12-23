@@ -525,10 +525,12 @@ try {
     // 【2026-12-22】等待条件须先离开上传前的状态行：上一个容器启用后状态行本就以「已启用 —— 重建中」结尾，第二个
     // 同名容器上传时，首次轮询若抢在文件读入之前（状态行此时才转为「计算中」）就会立刻返回，随后 settle() 在 SDF Worker
     // 出结果前判静默 → 请求列表为空（慢 runner 偶发；main CI #525 的 Linux 专项败于此）
+    // 【2026-12-23】等待上限 60 s → 150 s：容器 SDF（76³ 采样 × 12 三角）在 8 GB 慢机上实测约 42 s，
+    // 系统负载高时偶发超过 60 s（P3 验收首轮 B7 即败于此，随后新旧部署物各 13/13）——超时上限不应贴着实测耗时
     const upload = async (buf) => {
       const before = await page.evaluate(() => document.getElementById('meshcont-status')?.textContent ?? '');
       await page.setInputFiles('#meshcont-file', { name: 'shell.stl', mimeType: 'application/octet-stream', buffer: buf });
-      await page.waitForFunction((prev) => { const t = document.getElementById('meshcont-status')?.textContent ?? ''; return t !== prev && t.includes('已启用'); }, before, { timeout: 60_000 });
+      await page.waitForFunction((prev) => { const t = document.getElementById('meshcont-status')?.textContent ?? ''; return t !== prev && t.includes('已启用'); }, before, { timeout: 150_000 });
     };
     await upload(cube);
     const stA = await settle();

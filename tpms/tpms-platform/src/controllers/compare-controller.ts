@@ -24,8 +24,8 @@ import './compare-controller.css';
 export interface CompareLabDeps {
   /** 回填完整快照并等待主视口几何重建完成。 */
   applyState(state: AppState): Promise<boolean>;
-  /** 同步重绘主视口，返回缩放后的 PNG data URL。 */
-  captureThumbnail(): string;
+  /** 异步抓取主视口缩略图，返回缩放后的 PNG data URL。 */
+  captureThumbnail(): Promise<string> | string;
 }
 
 const SLOT_COLORS = ['#2563eb', '#d97706', '#059669', '#dc2626'] as const;
@@ -35,6 +35,7 @@ let deps: CompareLabDeps | null = null;
 let overlay: HTMLElement | null = null;
 let idCounter = 0;
 let restoring = false;
+let capturing = false;
 let previousFocus: HTMLElement | null = null;
 
 function html<K extends keyof HTMLElementTagNameMap>(
@@ -176,7 +177,7 @@ function renderCards(): void {
     const actions = html('div', 'compare-lab-card-actions');
     const restore = html('button', 'compare-lab-btn primary', '回填到 3D 视口');
     restore.type = 'button';
-    restore.disabled = restoring;
+    restore.disabled = restoring || capturing;
     restore.addEventListener('click', () => { void restoreSlot(slot.id); });
     const remove = html('button', 'compare-lab-btn danger', '删除');
     remove.type = 'button';
@@ -342,12 +343,12 @@ function renderAll(): void {
   const count = byId('compare-lab-count');
   if (count) count.textContent = `${slots.length} / ${MAX_COMPARE_SLOTS} 槽`;
   const add = byId<HTMLButtonElement>('compare-lab-add');
-  if (add) add.disabled = slots.length >= MAX_COMPARE_SLOTS || restoring;
+  if (add) add.disabled = slots.length >= MAX_COMPARE_SLOTS || restoring || capturing;
   const classic = byId<HTMLButtonElement>('compare-lab-classic');
-  if (classic) classic.disabled = slots.length > 0 || restoring;
+  if (classic) classic.disabled = slots.length > 0 || restoring || capturing;
   for (const id of ['compare-lab-export-png', 'compare-lab-export-csv', 'compare-lab-copy-md', 'compare-lab-clear']) {
     const button = byId<HTMLButtonElement>(id);
-    if (button) button.disabled = slots.length === 0 || restoring;
+    if (button) button.disabled = slots.length === 0 || restoring || capturing;
   }
   renderCards();
   renderRadar();
@@ -355,24 +356,44 @@ function renderAll(): void {
   renderNotes();
 }
 
-function captureCurrent(): string | null {
-  if (!deps) return null;
+export async function resolveThumbnailDataUrl(
+  capture: () => Promise<string> | string,
+): Promise<string | null> {
   try {
-    return deps.captureThumbnail();
+    const dataUrl = await capture();
+    return typeof dataUrl === 'string' && dataUrl.length > 0 ? dataUrl : null;
   } catch {
     return null;
   }
 }
 
-function addCurrent(): void {
-  if (!deps || slots.length >= MAX_COMPARE_SLOTS) {
+async function captureCurrent(): Promise<string | null> {
+  if (!deps) return null;
+  const capture = deps.captureThumbnail;
+  return resolveThumbnailDataUrl(() => capture());
+}
+
+async function addCurrent(): Promise<void> {
+  if (!deps || restoring || capturing) return;
+  if (slots.length >= MAX_COMPARE_SLOTS) {
     flashToast('对比台最多容纳 4 个构型');
     return;
   }
-  const thumbnail = captureCurrent();
-  slots.push(createSlot(snapshot(getState()), thumbnail));
+  capturing = true;
   renderAll();
-  flashToast(thumbnail ? '已抓取当前视口并加入对比' : '已加入参数；当前视口缩略图不可用');
+  try {
+    const stateSnapshot = snapshot(getState());
+    const thumbnail = await captureCurrent();
+    if (slots.length >= MAX_COMPARE_SLOTS) {
+      flashToast('对比台最多容纳 4 个构型');
+      return;
+    }
+    slots.push(createSlot(stateSnapshot, thumbnail));
+    flashToast(thumbnail ? '已抓取当前视口并加入对比' : '已加入参数；当前视口缩略图不可用');
+  } finally {
+    capturing = false;
+    renderAll();
+  }
 }
 
 function loadClassic(): void {
@@ -395,8 +416,9 @@ function closeLab(): void {
 
 async function restoreSlot(id: string): Promise<void> {
   const slot = slots.find((item) => item.id === id);
-  if (!slot || !deps || restoring) return;
+  if (!slot || !deps || restoring || capturing) return;
   restoring = true;
+  renderAll();
   closeLab();
   flashToast(`正在回填 ${slot.name} 并重建主视口…`);
   try {
@@ -405,19 +427,15 @@ async function restoreSlot(id: string): Promise<void> {
       flashToast('参数已回填，但重建等待超时；请稍后重新加入当前构型抓图');
       return;
     }
-    await nextFrame();
-    slot.thumbnail = deps.captureThumbnail();
-    flashToast(`${slot.name} 已回填，缩略图已更新`);
+    const thumbnail = await captureCurrent();
+    if (thumbnail) slot.thumbnail = thumbnail;
+    flashToast(thumbnail ? `${slot.name} 已回填，缩略图已更新` : `${slot.name} 已回填，缩略图抓取不可用`);
   } catch (error) {
     flashToast(`回填失败：${error instanceof Error ? error.message : String(error)}`);
   } finally {
     restoring = false;
     renderAll();
   }
-}
-
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
 function tracePolygon(context: CanvasRenderingContext2D, points: readonly { x: number; y: number }[]): void {
@@ -691,7 +709,7 @@ function ensureOverlay(): HTMLElement {
   overlay = root;
 
   byId('compare-lab-close')?.addEventListener('click', closeLab);
-  byId('compare-lab-add')?.addEventListener('click', addCurrent);
+  byId('compare-lab-add')?.addEventListener('click', () => { void addCurrent(); });
   byId('compare-lab-classic')?.addEventListener('click', loadClassic);
   byId('compare-lab-clear')?.addEventListener('click', () => {
     slots = [];

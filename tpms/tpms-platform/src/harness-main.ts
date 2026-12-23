@@ -1647,7 +1647,8 @@ async function runAutonomousPipeline(
     let wallMm: number | null = null;
     try {
       // agentVerifyExec 内部已先执行 agentMeshExec 应用参数，无需重复 apply
-      const vr = await bridge.request('verify', { ...meshArgs, resolution: 32 }, 60_000);
+      // CI-2 慢机容忍口径（与 levelset 的 180 s 一致，避免慢 runner 上误判候选未通过）
+      const vr = await bridge.request('verify', { ...meshArgs, resolution: 32 }, 180_000);
       if (vr.state) applyStageState(vr.state);
       lastAppliedRank = cand.rank;
       renderDiag(vr.summary);

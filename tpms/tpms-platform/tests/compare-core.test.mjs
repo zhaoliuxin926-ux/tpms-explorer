@@ -1,5 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('.css')) {
+      return { url: 'data:text/javascript,export default "";', shortCircuit: true };
+    }
+    try {
+      return nextResolve(specifier, context);
+    } catch (error) {
+      if (specifier.startsWith('./') || specifier.startsWith('../')) {
+        return nextResolve(`${specifier}.ts`, context);
+      }
+      throw error;
+    }
+  },
+});
 
 import {
   MAX_COMPARE_SLOTS,
@@ -11,6 +28,8 @@ import {
   physicalDimensions,
   radarPoints,
 } from '../src/controllers/compare-core.ts';
+
+const { resolveThumbnailDataUrl } = await import('../src/controllers/compare-controller.ts');
 
 function makeSlot(id, name, overrides = {}) {
   const state = {
@@ -127,4 +146,22 @@ test('Markdown 转义表格分隔符、HTML 与换行，避免注入额外行列
   assert.ok(markdown.includes('A \\| &lt;b&gt;\\\\path<br>next'));
   assert.ok(markdown.startsWith('| 参数 / 指标 |'));
   assert.ok(markdown.includes('| --- |'));
+});
+
+test('缩略图解析器兼容同步与异步 PNG Data URL，并在异常或空值时安全降级为 null', async () => {
+  assert.equal(
+    await resolveThumbnailDataUrl(async () => 'data:image/png;base64,AAAA'),
+    'data:image/png;base64,AAAA',
+  );
+  assert.equal(
+    await resolveThumbnailDataUrl(() => 'data:image/png;base64,SYNC'),
+    'data:image/png;base64,SYNC',
+  );
+  assert.equal(await resolveThumbnailDataUrl(async () => ''), null);
+  assert.equal(
+    await resolveThumbnailDataUrl(async () => {
+      throw new Error('canvas unavailable');
+    }),
+    null,
+  );
 });
