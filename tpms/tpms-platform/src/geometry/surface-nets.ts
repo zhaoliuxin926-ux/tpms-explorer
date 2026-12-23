@@ -598,8 +598,11 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
           field[yB + ix] = (dAz !== 0 && sideB < 0) ? 1.0 : -1.0;
           continue;
         }
+        // 【R3-2】meshSdf 容器外（b>=0 && dAx>0）保留真实到壁距离幅值 -Math.max(b, 1e-6)，
+        // 容器内保持原有 TPMS 场语义不变（不改变内部边插值与孔隙率）；容器壁跨越边在 §7 顶点生成处
+        // 直接按 boundArr 有符号距离求零点，彻底消除外侧常数 -1e-6 导致的 1 体素离散外凸。
         field[yB + ix] = (dAx === 0) ? -1e-6
-          : meshSdf ? (b >= 0 ? -1e-6 : (blendH > 0 ? Math.max(f + blendH * Math.exp(-((b / blendH) ** 2)), b) : Math.max(f, b))) // 红队 A C-2：bump 仅容器内侧（b<0）——原 b>=blendH 才覆写致 (0,blendH) 带恒实体穿壁壳
+          : meshSdf ? (b >= 0 ? -Math.max(b, 1e-6) : (blendH > 0 ? Math.max(f + blendH * Math.exp(-((b / blendH) ** 2)), b) : Math.max(f, b))) // 红队 A C-2：bump 仅容器内侧（b<0）——原 b>=blendH 才覆写致 (0,blendH) 带恒实体穿壁壳
           : ((b >= 0 || dAx === 0) ? -1e-6 : Math.max(f, b));
       }
     }
@@ -659,10 +662,20 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
 
         let sx = 0, sy = 0, sz = 0, sc = 0;
         for (const [a, b] of ED) {
-          const va = field[index(cx + a[0], cy + a[1], cz + a[2])];
-          const vb = field[index(cx + b[0], cy + b[1], cz + b[2])];
+          const ia = index(cx + a[0], cy + a[1], cz + a[2]);
+          const ib = index(cx + b[0], cy + b[1], cz + b[2]);
+          const va = field[ia];
+          const vb = field[ib];
           if ((va > 0) !== (vb > 0)) {
-            let t = (0 - va) / (vb - va);
+            let t: number;
+            if (meshSdf) {
+              const ba = boundArr[ia], bb = boundArr[ib];
+              // 容器壁跨越边（一端在容器内 b<0、另一端在容器外 b>=0）：按容器 SDF 求真壁面零点，
+              // 避免 TPMS 场幅值 O(1) 与外侧 SDF 幅值 O(1/R) 量纲悬殊导致交点吸附到壁外格点
+              t = ((ba < 0) !== (bb < 0)) ? (0 - ba) / (bb - ba) : (0 - va) / (vb - va);
+            } else {
+              t = (0 - va) / (vb - va);
+            }
             if (!isFinite(t)) t = 0.5;
             t = t < 0 ? 0 : t > 1 ? 1 : t;
 
@@ -1250,19 +1263,25 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
   //     preview 模式：跳过解析法线，用离散 computeVertexNormals
   // ──────────────────────────────────────────────────────────────
   // ──────────────────────────────────────────────────────────────
-  // 9b. 非流形短边焊接（2026-10-11 S8 解锁批，仅 strut 桁架族）：
-  //    Newton 投影把薄feature两侧的胞质心拉到同一表面点附近 → 亚格距短边被
-  //    4 个 sliver 三角共享 = 非流形（真 Octet 12 杆结点全域实测 nm 4050@k3R48）。
-  //    机制（探针实证 eps 扫描 4050→46→0）：只焊「使用次数≠2」的边——流形边永不动，
-  //    焊接畸变上界=非流形边自身长度（物理掐捏点处两侧近重合片合一）；每轮批量焊
-  //    全体不相交候选（union-find 合链），迭代至无非流形边。实测 k3R48：weld 4096
-  //    处，open=0 nm=0 全水密；tri 129892→113540（去退化 sliver）。
-  //    经典族不进此段（字节级不变量）；单遍批量化使探针 602s → 内核秒级。
+  // 9b. 非流形短边焊接（2026-10-11 S8 解锁批 + v1.5 C1 圆柱容器受控扩展）：
+  //    · strut 桁架族（strutbcc / strutoctet）：Newton 投影把薄 feature 两侧的胞质心
+  //      拉到同一表面点附近 → 亚格距短边被 4 个 sliver 三角共享 = 非流形。只焊「使用次数≠2」
+  //      的边，流形边永不动；每轮批量焊全体候选（union-find 合链），迭代至收敛。
+  //    · C1 圆柱容器（container === 'cylinder' && !meshSdf）：柱面与 TPMS 曲面在单胞内
+  //      相交形成 4 面共边掐捏。仅焊「使用次数≠2」且边长 ≤ 0.6·hStep 的亚格距短边，
+  //      流形网格严格 no-op；经典立方体族不进此段（字节级不变量）。
+  //    · STRUT-1：焊接后在 §10 法线计算完毕、§11 几何指标与 orientSurface 之前紧缩
+  //      未被引用的孤儿顶点，确保 positions/normals 顶点数与导出 STL 一致。
   // ──────────────────────────────────────────────────────────────
-  if ((type === 'strutbcc' || type === 'strutoctet') && indexCount >= 3) {
-    const vpar = new Int32Array(vertCount).map((_, i) => i);
+  let weldedTotal = 0;
+  const isStrutFamily = type === 'strutbcc' || type === 'strutoctet';
+  const isCylinderWeld = !isStrutFamily && container === 'cylinder' && !meshSdf;
+  if ((isStrutFamily || isCylinderWeld) && indexCount >= 3) {
+    const hStep = span / R;
+    const maxEdgeLen2 = isCylinderWeld ? (0.6 * hStep) * (0.6 * hStep) : Infinity;
+    const vpar = new Int32Array(vertCount);
+    for (let i = 0; i < vertCount; i++) vpar[i] = i;
     const vfind = (i: number): number => { while (vpar[i] !== i) { vpar[i] = vpar[vpar[i]]; i = vpar[i]; } return i; };
-    let weldedTotal = 0;
     for (let round = 0; round < 64; round++) {
       // 边使用计数（当前合并态）
       const use = new Map<number, number>();
@@ -1276,11 +1295,19 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
         eu(vfind(indices[t + 1]), vfind(indices[t + 2]));
         eu(vfind(indices[t + 2]), vfind(indices[t]));
       }
-      // 候选：使用≠2 的边；每轮全体（union-find 天然处理共享端点链）
+      // 候选：使用≠2 的边（圆柱容器额外要求亚格距短边 ≤ 0.6·hStep）；每轮全体（union-find 天然处理共享端点链）
       const cands: Array<[number, number]> = [];
       for (const [k, n] of use) {
         if (n === 2) continue;
-        cands.push([Math.floor(k / 4294967296), k % 4294967296]);
+        const a = Math.floor(k / 4294967296);
+        const b = k % 4294967296;
+        if (isCylinderWeld) {
+          const dx = positions[a * 3] - positions[b * 3];
+          const dy = positions[a * 3 + 1] - positions[b * 3 + 1];
+          const dz = positions[a * 3 + 2] - positions[b * 3 + 2];
+          if (dx * dx + dy * dy + dz * dz > maxEdgeLen2) continue;
+        }
+        cands.push([a, b]);
       }
       if (cands.length === 0) break;
       let mergedThisRound = 0;
@@ -1306,7 +1333,6 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
       }
       indexCount = w;
     }
-    void weldedTotal;
   }
 
   const normals = pool.normals.subarray(0, vertCount * 3);
@@ -1478,6 +1504,35 @@ export function buildSurface(params: BuildParams, pool: BufferPool = globalBuffe
       indices.subarray(0, indexCount),
       normals,
     );
+  }
+
+  // ──────────────────────────────────────────────────────────────
+  // 10b. 【STRUT-1 / C1】焊接后孤儿顶点紧缩（在 §10 法线计算完毕、§11 指标与定向前）
+  //     9b 焊接合并后被吞并的 hi 顶点不再被 indices 引用，若留在 positions/normals 中，
+  //     清单 meshHash 顶点数段会多于导出 STL 重建顶点数（check-delivery --zip 判 fail）。
+  //     两遍升序扫描（nv <= old 不变量）保证就地覆盖安全、保持原顶点序且 O(V + T)。
+  // ──────────────────────────────────────────────────────────────
+  if (weldedTotal > 0 && vertCount > 0 && indexCount > 0) {
+    const used = new Uint8Array(vertCount);
+    for (let t = 0; t < indexCount; t++) used[indices[t]] = 1;
+    const remap = new Int32Array(vertCount).fill(-1);
+    let nextV = 0;
+    for (let old = 0; old < vertCount; old++) {
+      if (!used[old]) continue;
+      const nv = nextV++;
+      remap[old] = nv;
+      if (nv !== old) {
+        const o3 = old * 3, n3 = nv * 3;
+        positions[n3] = positions[o3];
+        positions[n3 + 1] = positions[o3 + 1];
+        positions[n3 + 2] = positions[o3 + 2];
+        normals[n3] = normals[o3];
+        normals[n3 + 1] = normals[o3 + 1];
+        normals[n3 + 2] = normals[o3 + 2];
+      }
+    }
+    for (let t = 0; t < indexCount; t++) indices[t] = remap[indices[t]];
+    vertCount = nextV;
   }
 
   // ──────────────────────────────────────────────────────────────

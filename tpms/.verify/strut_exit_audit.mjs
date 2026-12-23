@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCore } from '../agent/core-loader.mjs';
+import { analyzeStl } from '../agent/delivery-check/stl.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
@@ -178,6 +179,17 @@ const BP = (type, extra = {}) => ({ type, iso: 0, periods: 3, resolution: 48, we
       `exit=${r.status} ${(r.stderr || '').slice(0, 90).replace(/\n/g, ' ')}`);
   } finally {
     rmSync(outStl, { force: true });
+  }
+  // E2b STRUT-1 回归：9b 焊接后孤儿顶点紧缩，内存顶点数 ≡ STL 重建顶点数（check-delivery stl.mesh_hash pass）
+  for (const ty of ['strutoctet', 'strutbcc']) {
+    core.globalBufferPool.reset();
+    const mmPerWc = core.wcToMmFactor(3);
+    const res = core.buildSurface(BP(ty, { targetPorosity: 0.70, resolution: 48, mmPerWc }), core.globalBufferPool);
+    const stl = analyzeStl(Buffer.from(core.buildBinarySTL(res.positions, res.indices, mmPerWc, res.normals)));
+    const memV = res.positions.length / 3;
+    check(`E2b STRUT-1(${ty}): 焊接后顶点紧缩无孤儿（memVerts===stlVerts, open=nm=degen=0）`,
+      res.vertCount === memV && memV === stl.vertexCount && stl.openEdges === 0 && stl.nonManifoldEdges === 0 && stl.degenerateIndex === 0 && stl.degenerateArea === 0,
+      `mem=${memV} stl=${stl.vertexCount} open=${stl.openEdges} nm=${stl.nonManifoldEdges}`);
   }
 }
 {

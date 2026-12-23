@@ -34,6 +34,7 @@ const QUICK = process.env.TPMS_CONTAINER_QUICK === '1';
 const CSV = process.env.TPMS_CONTAINER_CSV;
 const TMP = mkdtempSync(path.join(tmpdir(), 'tpms-container-units-'));
 const SIZE_TOL_20MM = 0.5;        // 预设判据：20 mm 立方壳每轴 ≤0.5 mm；其它尺寸按同一归一化判据缩放
+const R3_2_TIGHT_TOL_20MM = 0.15; // 【R3-2 收窄判据】壁面外凸消除后 20 mm 立方壳每轴 |跨度−20| ≤0.15 mm（实测 ≤0.03 mm）
 const SERIAL_TOL_MM = 1e-4;       // 预设判据：同一网格序列化每轴跨度 ≤1e-4 mm
 const POROSITY_TOL = 2e-5;        // 预设判据：网格 vs STL 孔隙率 ≤2e-5
 const TYPE = 'gyroid';
@@ -287,7 +288,11 @@ for (const k of (QUICK ? [4] : [2, 4])) for (const R of (QUICK ? [64] : [48, 64]
       const ic = independentCheck(b.stl, s, tol);
       assert.deepEqual(ic.problems, []);
       const rd = readStl(b.stl);
-      for (let a = 0; a < 3; a++) assert.ok(Math.abs(rd.span[a] - s.extentsMm[a]) <= tol, `轴 ${'xyz'[a]} 跨度偏差 ${(rd.span[a] - s.extentsMm[a]).toFixed(4)} mm`);
+      const tightTol = R3_2_TIGHT_TOL_20MM * Math.max(...s.extentsMm) / 20;
+      for (let a = 0; a < 3; a++) {
+        assert.ok(Math.abs(rd.span[a] - s.extentsMm[a]) <= tol, `轴 ${'xyz'[a]} 跨度偏差 ${(rd.span[a] - s.extentsMm[a]).toFixed(4)} mm`);
+        assert.ok(Math.abs(rd.span[a] - s.extentsMm[a]) <= tightTol, `R3-2 轴 ${'xyz'[a]} 跨度偏差 ${(rd.span[a] - s.extentsMm[a]).toFixed(4)} mm > ${tightTol.toFixed(3)} mm`);
+      }
     });
     check(`${C} k${k}/R${R} ${id}：序列化——内存顶点 × 因子 vs STL Float32 每轴跨度 ≤1e-4 mm；网格 vs STL 孔隙率 ≤2e-5`, () => {
       const P = b.res.positions, k2 = b.res.mmPerWc; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];

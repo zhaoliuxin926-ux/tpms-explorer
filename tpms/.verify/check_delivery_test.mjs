@@ -864,6 +864,32 @@ function toLegacy(report) {
     }
     assert.ok(ZIP_LIMITS.maxEntries >= 10 * 3 && ZIP_LIMITS.maxSmallMemberBytes >= 100 * 1536, JSON.stringify(ZIP_LIMITS));
   });
+  check('E15 STRUT-1 桁架族交付包（strutoctet & strutbcc）：焊接后顶点紧缩无孤儿，check-delivery --zip 退出 0 且 stl.mesh_hash pass', () => {
+    for (const ty of ['strutoctet', 'strutbcc']) {
+      const stlPath = path.join(S6, `${ty}-k3-R48.stl`);
+      const mr = run(CLI, ['mesh', '--type', ty, '--porosity', '0.7', '--periods', '3', '--resolution', '48', '--out', stlPath, '--json'], S6);
+      assert.equal(mr.status, 0, `${ty} CLI mesh 应退出 0：${mr.stderr}`);
+      const stlBuf = readFileSync(stlPath);
+      const memVerts = mr.json.vertCount;
+      assert.ok(Number.isInteger(memVerts) && memVerts > 0, `缺少 vertCount: ${JSON.stringify(mr.json)}`);
+      const p = packageParts({ type: ty, pct: 70, periods: 3, stl: stlBuf, prov: { resolution: 48, meshHash: `strut-${memVerts}` } });
+      const j = expectZip(save(`桁架包-${ty}`, buildStoredZip(membersOf(p))), 0, [['stl.mesh_hash', 'pass'], ['stl.topology', 'pass'], ['stl.degenerate', 'pass'], ['zip.metrics_claim', 'pass']]);
+      assert.equal(j.facts.stl.vertexCount, memVerts, `${ty}: STL 重建顶点 ${j.facts.stl.vertexCount} ≠ 内存顶点 ${memVerts}`);
+    }
+  });
+  check('E16 C1 圆柱容器短边焊接解锁交付包（diamond k1 p60 R48 & gyroid k2 p80 R64）：CLI 水密导出 + check-delivery --zip 退出 0', () => {
+    for (const [ty, pct, k, R] of [['diamond', 60, 1, 48], ['gyroid', 80, 2, 64]]) {
+      const stlPath = path.join(S6, `cyl-${ty}-k${k}-R${R}.stl`);
+      const mr = run(CLI, ['mesh', '--type', ty, '--porosity', String(pct / 100), '--periods', String(k), '--resolution', String(R), '--container', 'cylinder', '--out', stlPath, '--json'], S6);
+      assert.equal(mr.status, 0, `${ty} 圆柱 CLI mesh 应退出 0：${mr.stderr}`);
+      const stlBuf = readFileSync(stlPath);
+      const memVerts = mr.json.vertCount;
+      const env = (Math.PI * k ** 3) / 4;
+      const p = packageParts({ type: ty, pct, periods: k, stl: stlBuf, envelope: env, state: { containerShape: 'cylinder' }, prov: { containerShape: 'cylinder', resolution: R, meshHash: `cyl-${memVerts}` } });
+      const j = expectZip(save(`圆柱C1-${ty}`, buildStoredZip(membersOf(p))), 0, [['stl.mesh_hash', 'pass'], ['stl.topology', 'pass'], ['stl.cross_section', 'pass'], ['stl.porosity_manifest', 'pass'], ['zip.metrics_claim', 'pass']]);
+      assert.equal(j.facts.stl.vertexCount, memVerts, `${ty}: STL 重建顶点 ${j.facts.stl.vertexCount} ≠ 内存顶点 ${memVerts}`);
+    }
+  });
 }
 
 // ══ 汇总 ══

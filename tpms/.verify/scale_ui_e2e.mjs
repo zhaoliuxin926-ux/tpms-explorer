@@ -411,30 +411,14 @@ try {
     await click('#wizard-body .wcand-grid .wcand:first-child');
     await delay(200);
     await click('#wizard-close');
-    const { brief, t, m: manifest } = await verifyAdopted(`向导候选 ${m[1]} p=${m[2]}% 单胞 ${m[3]} mm`, Number(m[2]), 'wizard');
-    // 既有问题（2026-12-20 登记于交工单，未修复，与本轮尺度/定向改动无关——旧部署构建同样复现）：
-    //   桁架族（strutoctet 等）内存网格含位置重合顶点，STL 写出按 1e-5 mm 量化合并 ⇒ 清单 meshHash 顶点段 ≠ STL 重建顶点数
-    //   （stl.mesh_hash 判 fail）。第三轮之前另有「桁架族交付帧孔隙率比设计目标高约 2pp」（stl.porosity_disclosure 提示）：
-    //   2026-12-20 第三轮 T2/T3 让割线校正按档位实际 R 生效后该项消失（修复前失败证据见第三轮交工单），
-    //   已知集合据此收窄为仅 stl.mesh_hash——U8 仍是已知未决项，不删除、不并入通过数。
-    // 非通过集合钉死为这两种形态之一：多一项、少一项、形态不同都算失败；问题全部消失时提示清理本已知项。
+    const { brief, t } = await verifyAdopted(`向导候选 ${m[1]} p=${m[2]}% 单胞 ${m[3]} mm`, Number(m[2]), 'wizard');
+    // 【STRUT-1 已修复】9b 焊接后紧缩孤儿顶点，清单 meshHash 顶点段与 STL 重建顶点数精确相等，
+    // 向导桁架候选交付包须无豁免通过 check-delivery --zip（退出码 0，stl.mesh_hash pass）。
     const nonPassSet = nonPass(t).join(',');
-    const meshHashCheck = byId(t.json)['stl.mesh_hash'];
-    const stlVerts = Number(/STL 重建顶点 (\d+)/.exec(meshHashCheck?.measured ?? '')?.[1]);
-    const manifestVerts = Number(/顶点段 (\d+)/.exec(meshHashCheck?.expected ?? '')?.[1]);
-    const knownShape = (nonPassSet === 'stl.mesh_hash:fail,stl.porosity_disclosure:warn' || nonPassSet === 'stl.mesh_hash:fail')
-      && Number.isFinite(stlVerts) && Number.isFinite(manifestVerts) && stlVerts < manifestVerts;
-    if (t.status === 0 && nonPass(t).length === 0) return `${brief}，工具退出 0（既有 stl.mesh_hash 问题已消失：请删除本用例的已知项分支）`;
-    if (knownShape) {
-      throw {
-        known: true,
-        detail: `${brief}；工具退出 ${t.status}：stl.mesh_hash fail（清单顶点 ${manifestVerts} vs STL 重建 ${stlVerts}，量化合并重合顶点）`
-          + (nonPassSet.includes('porosity_disclosure') ? ' + stl.porosity_disclosure warn' : '；stl.porosity_disclosure 提示已随第三轮校正生效消失')
-          + '——既有问题，待拍板',
-      };
-    }
-    assert.equal(t.status, 0, `工具非通过项超出已知集合：${nonPassSet}`);
-    return brief;
+    assert.equal(byId(t.json)['stl.mesh_hash']?.status, 'pass', `stl.mesh_hash 应 pass（实得 ${JSON.stringify(byId(t.json)['stl.mesh_hash'])}）`);
+    assert.equal(t.status, 0, `工具非通过项：${nonPassSet}`);
+    assert.equal(nonPass(t).length, 0, `存在非 pass 项：${nonPassSet}`);
+    return `${brief}，工具退出 0（stl.mesh_hash pass）`;
   });
 } catch (e) {
   record('流程异常', false, String(e?.message ?? e).split('\n')[0]);

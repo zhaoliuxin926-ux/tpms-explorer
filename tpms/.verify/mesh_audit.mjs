@@ -161,6 +161,11 @@ const CASES = [
   { name: 'schwarz solid50 k1 R33', type: 'schwarz', mode: 'solid_network', p: 0.50, k: 1, R: Math.min(64, 19 + 14) },
   // 扩展覆盖：容器 / 混合 / 梯度壳 / preview 低分辨率
   { name: 'gyroid solid75 k3 R61 CYLINDER', type: 'gyroid', mode: 'solid_network', p: 0.75, k: 3, R: 61, container: 'cylinder' },
+  // 【C1 圆柱容器短边焊接解锁回归】亚格距非流形短边（≤0.6·hStep）焊接+顶点紧缩后严格水密（open=nm=degen=0）
+  { name: 'C1 gyroid solid80 k2 R64 CYLINDER(strict)', type: 'gyroid', mode: 'solid_network', p: 0.80, k: 2, R: 64, container: 'cylinder', strictWatertight: true },
+  { name: 'C1 diamond solid60 k1 R48 CYLINDER(strict)', type: 'diamond', mode: 'solid_network', p: 0.60, k: 1, R: 48, container: 'cylinder', strictWatertight: true },
+  { name: 'C1 diamond solid70 k2 R64 CYLINDER(strict)', type: 'diamond', mode: 'solid_network', p: 0.70, k: 2, R: 64, container: 'cylinder', strictWatertight: true },
+  { name: 'C1 schwarz solid80 k1 R48 CYLINDER(strict)', type: 'schwarz', mode: 'solid_network', p: 0.80, k: 1, R: 48, container: 'cylinder', strictWatertight: true },
   // 预设精确复现（骨支架 = gradient_shell×cylinder×p84，曾现撕裂）
   { name: 'PRESET bone gyroid gradZ cyl p84 t1.3', type: 'gyroid', mode: 'gradient_shell', p: 0.84, k: 3, R: 61, container: 'cylinder', gradientDir: 'z', thickness: 1.3 },
   { name: 'PRESET cyl×shell70 k3', type: 'gyroid', mode: 'shell', p: 0.70, k: 3, R: 61, container: 'cylinder' },
@@ -268,7 +273,7 @@ for (const r of results) {
   // 混叠公式：采样定理违例的合法输入——零法线兜底后仍有 8% 非流形/30% 体积偏差，
   // 本案例守护「不崩溃 + 水密 + 兜底生效」，并在 UI 走采样定理警示
   // tol2k（倍频曲面）掐捏密度随分辨率增长（R96 frd 0.46%）——相对阈 0.8%
-  const nmTol = r.tolAlias ? edgeTotal * 0.12 : (r.tol2k ? Math.max(256, edgeTotal * 0.008) : Math.max(256, edgeTotal * 0.002));
+  const nmTol = r.strictWatertight ? 0 : (r.tolAlias ? edgeTotal * 0.12 : (r.tol2k ? Math.max(256, edgeTotal * 0.008) : Math.max(256, edgeTotal * 0.002)));
   const misTol = r.tolAlias ? 0.10 : Math.max(256, edgeTotal * 0.004);
   const volTol2 = r.tolAlias ? 0.30 : volTol;
   const zeroNTol = r.tolAlias ? 0.05 : 0;
