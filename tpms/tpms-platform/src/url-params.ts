@@ -5,6 +5,7 @@
 
 import type { AppState, TpmType, RenderModel, StructureMode, ContainerShape, MaterialPreset, GradientDirection, ColoringMode } from './types';
 import { ENDPLATE_MAX_UI_MM, type BlendAxis } from './types';
+import { MANIFOLD_RADIUS_RANGE_MM } from './core/manifold-mapping';
 // import { getDefaultWeights } from './core/tpms-functions'; // TODO: restore when used
 
 export const VALID = {
@@ -97,7 +98,9 @@ export function parseURLParams(search: string): Partial<AppState> {
   if (q.has('mfd') && ['identity', 'cylinder', 'torus', 'hyperbolic', 'metric', 'poincare'].includes(q.get('mfd')!)) {
     state.manifold = {
       kind: q.get('mfd') as AppState['manifold']['kind'],
-      radius: q.has('mfr') ? clamp(q.get('mfr'), 8, 30, 15) : 15,
+      // 【R3-11】radius 为真 mm（v1.5.0 起）；范围与 index.html 滑块静态范围同源，缺省同 DEFAULT_STATE（3 mm）。
+      // 旧链接里的 mfr 值此前按 wc 原值解释，现在按 mm 解释——属已批准的语义切换（发行说明披露）。
+      radius: q.has('mfr') ? clamp(q.get('mfr'), MANIFOLD_RADIUS_RANGE_MM.min, MANIFOLD_RADIUS_RANGE_MM.max, 3) : 3,
       scale: clamp(q.get('mfs'), 0.25, 4, 1.4),
       axis: (q.get('mfa') === 'x' || q.get('mfa') === 'y' || q.get('mfa') === 'z')
         ? q.get('mfa') as AppState['manifold']['axis']

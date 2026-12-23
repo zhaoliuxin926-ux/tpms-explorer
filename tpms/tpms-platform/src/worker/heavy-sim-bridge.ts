@@ -165,9 +165,13 @@ function buildLevelSetWireParams(
   // 复制一份独立 ArrayBuffer 再 transfer，取消或失败后调用方 phi0 仍完整可用
   const phi0Copy = params.phi0.slice();
   const phi0Buffer = phi0Copy.buffer as ArrayBuffer;
+  // 容器掩码（R3-9）同样拷贝后 transfer：调用方的掩码在取消 / 失败后仍可复用
+  const domainMaskCopy = params.domainMask ? params.domainMask.slice() : null;
+  const domainMaskBuffer = domainMaskCopy ? domainMaskCopy.buffer as ArrayBuffer : undefined;
   const wire: LevelSetWireParams = {
     R: params.R,
     phi0Buffer,
+    ...(domainMaskBuffer ? { domainMaskBuffer } : {}),
     steps: params.steps,
     ...(params.wStiff !== undefined ? { wStiff: params.wStiff } : {}),
     ...(params.wFlow !== undefined ? { wFlow: params.wFlow } : {}),
@@ -178,7 +182,7 @@ function buildLevelSetWireParams(
     ...(params.minSolid !== undefined ? { minSolid: params.minSolid } : {}),
     ...(params.maxSolid !== undefined ? { maxSolid: params.maxSolid } : {}),
   };
-  return { wire, transfer: [phi0Buffer] };
+  return { wire, transfer: domainMaskBuffer ? [phi0Buffer, domainMaskBuffer] : [phi0Buffer] };
 }
 
 export class HeavySimBridge {

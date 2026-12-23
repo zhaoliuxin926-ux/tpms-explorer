@@ -29,7 +29,11 @@ export type ManifoldKind = 'identity' | 'cylinder' | 'torus' | 'hyperbolic' | 'm
 
 export interface ManifoldConfig {
   kind: ManifoldKind;
-  /** 弯曲/映射半径（mm 语义，调用方按域尺度换算），默认 6 */
+  /**
+   * 弯曲/映射半径，单位 **mm**（界面口径；v1.5.0 起 R3-11 落地为真 mm 语义——此前实际按 wc 原值使用）。
+   * mapPoint / mapGeometry 在 wc 域（弧度域）上工作，调用方须经 manifoldConfigInWc 换算后再映射；
+   * 缺省 DEFAULT_MANIFOLD_RADIUS_MM（与 DEFAULT_STATE.manifold.radius 同值）。
+   */
   radius?: number;
   /** torus 次圆半径系数（相对 radius），默认 0.4 */
   tubeRatio?: number;
@@ -38,6 +42,14 @@ export interface ManifoldConfig {
   /** metric 缩放轴，默认 'z' */
   axis?: 'x' | 'y' | 'z';
 }
+
+/**
+ * radius 缺省值（mm），cfg.radius 未给出时使用。须与 DEFAULT_STATE.manifold.radius（types.ts）、index.html 滑块 value、
+ * url-params 的 mfr 缺省同值——manifold_audit H 段钉住，四处不得分叉。
+ */
+export const DEFAULT_MANIFOLD_RADIUS_MM = 3;
+/** 界面 radius（mm）的静态取值范围：下限兼顾毫米级小试样，上限覆盖 200 mm 显式总宽的防折叠半径（> 半宽 100 mm） */
+export const MANIFOLD_RADIUS_RANGE_MM: Readonly<{ min: number; max: number }> = { min: 1, max: 200 };
 
 const TAU = Math.PI * 2;
 
@@ -48,12 +60,42 @@ export interface ManifoldContext {
 }
 
 /**
+ * 【R3-11】界面 radius（mm）→ wc 域半径。1 wc = mmPerWc 毫米（自动口径 1/(2π)、显式总宽 总宽/(2π·k)、
+ * 外部容器 d/π）；导出时顶点 × mmPerWc 回到毫米，因此 R_wc × mmPerWc = R_mm，量纲自洽。
+ */
+export function radiusMmToWc(radiusMm: number, mmPerWc: number): number {
+  if (!Number.isFinite(mmPerWc) || mmPerWc <= 0) {
+    throw new Error(`非欧映射：mm/wc 因子非法（${mmPerWc}），无法换算弯曲半径`);
+  }
+  return radiusMm / mmPerWc;
+}
+
+/** 整份配置换算到 wc 域：radius 按 mm → wc 换算，其余字段（tubeRatio / scale / axis）无单位原样保留 */
+export function manifoldConfigInWc(cfg: ManifoldConfig, mmPerWc: number): ManifoldConfig {
+  return { ...cfg, radius: radiusMmToWc(cfg.radius ?? DEFAULT_MANIFOLD_RADIUS_MM, mmPerWc) };
+}
+
+/**
+ * 防折叠最小半径（wc 域，开区间下界）：cylinder 需 R > 域半宽；torus 需 R·tubeRatio > 域半宽 且
+ * R > R·tubeRatio + 域半宽（见文件头「几何有效性约束」）。无折叠约束的族（identity / hyperbolic /
+ * metric / poincare）返回 null。调用方把下界 × mmPerWc 换回毫米后给用户提示。
+ */
+export function manifoldMinRadiusWc(kind: ManifoldKind, cfgWc: ManifoldConfig, half: number): number | null {
+  if (kind === 'cylinder') return half;
+  if (kind === 'torus') {
+    const ratio = cfgWc.tubeRatio ?? 0.4;
+    return Math.max(half / ratio, half / Math.max(1e-6, 1 - ratio));
+  }
+  return null;
+}
+
+/**
  * 单点映射。positions 就地版本见 mapGeometry。
  * 数学约束：对 cylinder/torus/hyperbolic，径向半径恒正 ⇒ 雅可比满秩；
  * metric 的缩放 s > 0 ⇒ 线性满秩。
  */
 export function mapPoint(kind: ManifoldKind, cfg: ManifoldConfig, ctx: ManifoldContext, x: number, y: number, z: number, out: [number, number, number]): void {
-  const R = Math.max(cfg.radius ?? 6, 1e-6);
+  const R = Math.max(cfg.radius ?? DEFAULT_MANIFOLD_RADIUS_MM, 1e-6);
   switch (kind) {
     case 'cylinder': {
       // x ∈ [-half, half] → θ ∈ [0, 2π)（单整圈，周期副本对齐）

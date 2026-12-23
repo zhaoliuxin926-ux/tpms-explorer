@@ -511,7 +511,9 @@ computed via shortest fluid path on a 64³ voxelization"*；引用文献
 | 双曲径向 | r → R·tan(r/R·π/4)，中心致密 | 无 |
 | 应力线各向异性 | p' = p + (s−1)(p·n)n | s > 0 |
 
-门禁（manifold_audit）：det(J)>0 全域采样、open edges=0、体积>0、域两端周期对齐（Δ<1e-6）、最小三角角>0.3°。URL 键 `mfd`（类型）/`mfr`（半径）。
+门禁（manifold_audit，26 断言）：det(J)>0 全域采样、open edges=0、体积>0、域两端周期对齐（Δ<1e-6）、最小三角角>0.3°；G 段 Python 导出映射块与平台 `mapPoint` 逐点对拍（六族 × 3 组周期数/总宽）+ MATLAB 径向族口径源码钉；H 段（v1.5.0 R3-11）界面半径 mm→wc 换算、防折叠下界、缺省值与范围同源。URL 键 `mfd`（类型）/`mfr`（弯曲半径，**mm**；v1.5.0 起为真 mm 语义，此前按 wc 原值解释——旧链接的 `mfr` 数值现在按 mm 读；缺省 3，范围 1–200，越界钳制）。
+
+界面弯曲半径（v1.5.0 R3-11）：滑块「弯曲半径 R (mm)」是真实毫米。映射在弧度域（wc，域 ∈ [−π·k, π·k]）上工作，`applyGeometry` 先经 `manifoldConfigInWc` 把 R 换算成 wc（R ÷ mm/wc；自动口径 mm/wc = 1/(2π)，显式总宽 = 总宽/(2π·k)，外部容器 = d/π）。圆柱 / 环面有防折叠下限（R > 域半宽；环面另需 R·0.4 > 域半宽），低于下限只提示不阻断；滑块下限随当前设计抬到阈值之上。Python / MATLAB 导出脚本的 `R0 = radius × K2R`（`K2R = 2π·k/width_mm`）与平台逐点一致。
 
 ## 十一、RVE 均质化与方向模量 🆕
 
@@ -594,8 +596,8 @@ simpleFoam         # 直接求解（或 interFoam 两相灌注）
 
 - **径向截断正则化**：r_c = 0.95·R₀ 处以截点斜率线性延拓（f(r_c) + f'(r_c)·(r−r_c)），斜率恒正 ⇒ 全域单射、无坐标发散、det(J) > 0（poincare_metric_audit 9000 采样 + 边界带覆盖）。硬截断（半径钳制）会折叠外围壳层——必须用斜率延拓。
 - **映射正确性不变量**：拓扑继承（三角数不变）、水密继承（open=0）、有向边配对完整（det>0 的单射映射保定向）。注意「面法线径向朝外」是**错误**不变量——gyroid 曲面法线指向四面八方，与射线方向无关。
-- **URL/脚本**：`?mfd=poincare&mfr=12`；Python 导出脚本含逐式向量翻译（rad = mm·2π/cellSize 换算后 warp），MATLAB 含径向族（poincare/hyperbolic）。
-- **参数选择**：R₀ 取 10~20（弧度域）；R₀ 过小时域角（r_max = π√3·k ≈ 5.44k）远超截断点，外围全为线性延拓段（双曲特征弱化）。
+- **URL/脚本**：`?mfd=poincare&mfr=12`（`mfr` 单位 mm，v1.5.0 起真 mm 语义）；Python 导出脚本含逐式向量翻译（rad = mm·2π/cellSize 换算后 warp），MATLAB 含径向族（poincare/hyperbolic）。
+- **参数选择**：R₀ 取 10~20（弧度域 wc）。界面半径为 mm，映射前按 R₀(wc) = R(mm) ÷ mm/wc 换算——自动口径 mm/wc = 1/(2π)，即界面 1.6~3.2 mm 对应弧度域 10~20（缺省 3 mm ≈ 18.85 wc）；显式总宽 / 外部容器口径各按自己的 mm/wc 换算。R₀ 过小时域角（r_max = π√3·k ≈ 5.44k）远超截断点，外围全为线性延拓段（双曲特征弱化）。
 
 ## 十九、Abaqus / OpenFOAM 自动化求解与验证后处理 🆕 原型期 v4.0
 
@@ -775,13 +777,14 @@ python3 openfoam_auto_runner.py --case tpms-polymesh-case --dp 1.0
 
 ## 三十五、水平集拓扑导数自适应多目标优化重构 🆕 原型期 v7.0
 
-`core/levelset-optimizer.ts` + 门禁 36 `levelset_optimizer_audit`（8 断言）。
+`core/levelset-optimizer.ts` + 门禁 36 `levelset_optimizer_audit`（15 断言）。
 
 - **控制方程**：Hamilton-Jacobi 界面演化 ∂Φ/∂t + V_n·|∇Φ| = 0（Godunov 迎风开关），Φ = TPMS 符号场；
 - **速度场**：V_n = wStiff·(σvm − σ̄)/σ̄（弹性 VM fully-stressed，来自 `solvePlasticityCompression` 弹性口径单步）− wFlow·(|∇p| − p̄)/p̄（FD-Darcy 压力梯度）；
 - **体积约束定案**：零均值必须在**界面体素**（|Φ|≤1.5h）上取 + 体积 Lagrange 偏置（2·(sf₀−sf) 钳 ±0.2）——首版在 2×band 带上取均值，位移控制下软化假象使固相 0.50→0（刚驱死亡螺旋）或 0.76（流驱失控 κ 反降 ×0.19）；
 - **柔度口径定案**：求解器为位移控制——经典柔度（固定服务载荷 F₀）= F₀²/(2k) ∝ 1/reaction；½Fδ 口径在位移控制下随软化**下降**（首版 69%「优化」实为结构软化假信号）；
 - **工程配套**：岛清理（最大 6 连通分量保留——H-J 局部演化天然产生孤岛，弹性 K 连通性守卫拒绝奇异）+ 精确 EDT 再初始化（exactEDT，终态界面 |∇Φ| = 1.15）+ `phiToVField` 节点网格上采样经 gpuVField 注入 Surface Nets 水密提取；
+- **容器掩码（v1.5.0，R3-9）**：`LevelSetParams.domainMask`（1 = 容器内活跃域，0 = 容器外固定空气，Φ 恒 −0.05）。初始 Φ 与每步演化（含再初始化）后都强制容器外为空气，界面不越过容器壁；固相分数、体积偏置与界面零均值只统计活跃域。界面侧内置圆柱（px²+py²<1）与外部 STL 容器（容器 SDF 在体素中心的三线性采样 < 0）都按真实容器演化，「应用」时把真实 `containerShape` / 容器 SDF 传给 `buildSurface`。不传掩码（内建立方容器）时演化路径不变。边界：外部容器须连通上下加载面（刚度项求解要求固相贯穿，否则以「孤立体素（K 奇异）」拒绝并报错）；内置圆柱壁面交点仍落在壁外第一层格点（既有离散外凸 ≤ 1 格，门禁 36 记录实测值）；
 - **UI 操作**：侧栏「水平集主动拓扑优化」→ 设流阻权重 → 演化 10 步（可多次累积）→ 应用演化结果到视口；
 - **诚实边界**：体素级界面敏感度（非连续伴随法拓扑导数）；柔度为线弹性口径；流阻敏感度为标量压力梯度代理（非完整 N-S）。
 
@@ -831,7 +834,7 @@ MiniSurf（Hsieh & Valdevit 2020, Software Impacts）官方 MATLAB 源码展示�
 | II | 三维多轴屈服包络面 | 33 yield_surface_audit | 35 |
 | III | Bloch-Floquet 声子能带与禁带 | 34 phononic_bandgap_audit | 18 |
 | IV | 组织长入反应-扩散动力学 | 35 tissue_growth_audit | 11 |
-| V | 水平集主动拓扑优化 | 36 levelset_optimizer_audit | 8 |
+| V | 水平集主动拓扑优化 | 36 levelset_optimizer_audit | 15 |
 
 ---
 

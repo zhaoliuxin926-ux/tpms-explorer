@@ -82,6 +82,17 @@
 
 - **R3-7 未动的两项**：未动：GLB 顶点按毫米写、`asset.extras.units = millimeter`，按 glTF 规范以米解释的查看器显示小 1000 倍（既有行为）；平台审计 `misorientedEdges` 是索引空间（导出定向翻转前）观测值，不设门，导出 STL 读回为 0。
 
+- **【12-23 新登记】外部容器网格体积口径不可靠 → `gcode_slicer_audit` F5/F5b 转红（P1 连带，待拍板）**：该门拿「mesh 发散体积 ×(1−φ)」当参照去比层切体积（二十面体球容器、k2/p60、R64、容差 3%）。P1（`8097fa0`，R3-2 壁面取点改为按容器 SDF 求零点）后 R64 偏差由 1.83% 变为 3.23%（层切 1672.27 vs 网格 1619.89 mm³）；`33b0fd5` 实跑 38/0，`8097fa0` 起 36/2，P3（`ff35c81`）与 P2 工作树数值逐位相同（非 P2 / P3 引入）。**取证**（一次性探针，同一容器、四档分辨率，括号内为层切 vs 网格偏差）：
+
+  | R | 层切体积 mm³ | 体素计数体积 mm³ | 网格体积 @33b0fd5（P1 前） | 网格体积 @P1 后 |
+  |---|---|---|---|---|
+  | 48 | 1643.1 | 1650.1 | 1478.1（11.2%） | 1569.9（4.7%） |
+  | 64 | 1672.3 | 1652.9 | 1642.3（1.8%） | 1619.9（3.2%） |
+  | 96 | 1659.9 | 1660.6 | 1255.5（32.2%） | 1446.9（14.7%） |
+  | 128 | 1655.8 | 1660.3 | 1649.7（0.4%） | 1492.0（11.0%） |
+
+  8 次网格运行全部水密门未过（退出 3：开放边 0、非流形边 84–141）。层切与体素计数两列稳定（孔隙率 ≈ 0.60），**网格体积本身随分辨率漂移**——与 SOLVE-1（非闭合网格的割线校正反馈不可信；各档 iso 落点 −0.299～−0.354）同根，R3-3 球壳非水密同类。F5 只在 R64 单点取样，P1 前的通过含巧合成分，P1 的壁面取点改变了这个采样点。另：审计计数 `misorientedEdges` 在 P1 后由 0 变为 78（R64）/ 36（R96）；按 R3-7 披露它是索引空间、定向前观测，但它与网格体积偏低同向出现，是否为直接原因**未确认**。**待拍板**：(a) 维持现状（门禁红，等 SOLVE-1 / 球壳非水密根治）；(b) 网格非水密（退出 3）时改以体素计数体积为参照（层切 vs 体素计数偏差 0.04%–1.17%），mesh 对拍留给水密容器用例；(c) 调容差——不建议（单点容差对这种量级的漂移没有判别力）。本轮未改判据、未改 P1 代码。
+
 ### B. 标定 / 研究（`sim/`）
 
 - **【开放·方法学】密实化段 EXPL 数据带惯性滞后**：顶/底反力平衡门（压缩模板门 2，`sim/p2_force_balance.py`）在 p70→60% 的 Run B 判 WARN——37.8–41.5% 应变段顶面反力比底面高至瞬时力 9.6%（持续段非尖峰），而 KE/IE 全程 <1.6%。质量缩放 66–118× 下试样加速是根因；顶面反力口径使 εd 偏小（顶面 0.498 / 顶底均值 0.547）。**现行三点标定（≤45%、平台窗 [20,40]）不受影响**（Run A 门 PASS 2.98%）；出"密实化级"数据须加长 T（模板 0.10/s）或降质量缩放，或取顶底均值。T4 EXPL 提取器只取 NSET_TOP 反力（p2_extract_csv.history_curve 对全部顶点 history 求和——若将来加底面 history 输出须先按节点集过滤）。
@@ -98,6 +109,7 @@
 - **宿舍机上不稳的 v1.4.0 浏览器专项（环境，非回归）**：v1.4.0 的 Linux 专项 10 项中 7 项稳定通过；`wizard_card`、`scale_ui_e2e`（U4/U7/U8）、`build_binding_e2e`（B4③）在该机器上**于纯 `release/v1.4.0` 同样失败或偶发**（纯树对照 4 遍 1 败，失败断言组合相同），失败现场 `#stat-toggle` 的 `data-build-state` 均为 `busy`——测试的静默判定在应用重建链仍处主线程阶段时提前返回，属测试在慢机器上的鲁棒性问题，非本分支引入。
   【12-22】未动；判定这类失败前先跑纯树对照。纯 `release/v1.4.0` 上四遍一败（`scale_ui_e2e` U4 / U7 / U8），`wizard_card` 每次都败（`#wiz-prev` 点击卡 30 s）。
 - schema_check spawnSync 无 timeout：残留 _schema_tmp_*.stl 或脏环境可导致本地长挂（CI 无此问题）；复现时先清 tpms/agent/_schema_tmp_*.stl
+- **【12-23】`gcode_slicer_audit` F5/F5b 自 `8097fa0`（P1）起红（36/2）**：根因与取证见 A 节「外部容器网格体积口径不可靠」；50 门套件里该项在 P1 之后预期为红，判读 CI / 套件结果时先对这条。
 - **【12-22 新登记】macOS 作业被 GitHub 容量取消（间歇）**：main run 51042052826（#526，`7d3d97f`）的 macOS 作业排队 15 min 后被取消（注解「The job was not acquired by Runner of type hosted even after multiple attempts」「Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times」）；Ubuntu / Windows 两个作业通过，但整 run 被判 failure，README 徽章转红。下一次 #527 排队 5 min 后拿到 runner，三平台通过。处置：用户在网页「Re-run failed jobs」；判红前先逐作业读 conclusion。另：workflow 带 `concurrency.cancel-in-progress`，往 main 推送会取消同 ref 在跑的 run。
 - **【12-22 新登记】单测步骤在 CI 的 Node 22 上首跑未验证**：`ci.yml` 新步骤「Platform unit tests (node:test)」只在宿舍机 Node 26.3.1 实跑过（14 / 14）。它依赖 Node 原生类型剥离（22.18 起默认开启）与 `module.registerHooks`（22.15 起）；CI 的 `node-version: 22` 取最新 22.x，预期可用，但未实测。首推后若该步红，先看是否 Node 版本 / 类型剥离报错。
 - **【12-22 新登记·观察】Comparison Lab「回填到 3D 视口」后的主线程长任务（软件渲染下放大；未修，src 批待拍板）**：宿舍机 Chrome 159 + Playwright 的 SwiftShader 软件渲染参数（`--use-angle=swiftshader`；renderer 实测 `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))`）下，回填后主线程卡住约 30–45 s，三次运行量级一致——Gyroid · P60（高清帧 11.8 万三角）≈ 30 s、Diamond · P60（14.2 万）≈ 35 s、Octet 桁架 · P60（20.2 万）≈ 42 s；期间回填按钮禁用（`restoring`）、对比台抽屉的 CSS 过渡不推进、截图与点击超时。**对照**：同量级设计改为手动改参（孔隙率 75→62、切族 gyroid→diamond），L2 + 高清 + 同 R 割线校正三次构建 2–4 s 内 settled，主线程卡顿 ≤ 2 s。**剖析**（CDP `Profiler`，5 ms 采样；一次回填 wall 41.4 s，其中 (idle) 13.5 s）：`toDataURL` 10.8 s、`getShaderInfoLog` 10.6 s、`getProgramInfoLog` 4.8 s——约 26 s 花在同步 WebGL 往返上，重建本身 2.1 s 已 settled。**归因**：回填路径的 `captureThumbnail()`（`composer.render()` + `drawImage(WebGL 画布)` + 480 宽 `toDataURL`）及其触发的着色器程序编译 / 链接状态查询（页面空闲时单独计时：`drawImage` 12 ms、`toDataURL` 2.5 s）。**未确认**：真 GPU 上的耗时（未测，预期百毫秒级）；`getShaderInfoLog` 的具体调用点未逐行读码核对。读数与帧档位不受影响（终态仍为高清档）。**处置方向**：缩略图抓取改为等一帧后再做并换异步编码（`OffscreenCanvas.convertToBlob`）；评估生产构建关闭 `renderer.debug.checkShaderErrors`。

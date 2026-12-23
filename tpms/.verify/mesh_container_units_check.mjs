@@ -14,6 +14,8 @@
 //   负例       开口壳 / 缺尺度 / 无效尺度 / 尺度与 SDF 不同源 / 人为 π 倍缩放 / CLI 互斥参数——必须被拒或被独立核对报错
 //   既有约定   CLI slice 与 cfd-polyMesh 的 mm 口径 = voxel 域全宽 periods mm（兼容路径，默认未改）：读回并核对披露字段
 //   显式开关   CLI slice / mesh --cfd-polyMesh 加 --physical-scale container → 容器原文件毫米尺度（域全宽 2d）；几何不变（2026-12-21 补做批）
+//   D4 告警    外部容器未显式给 --physical-scale：默认行为不变，但 stderr 单行告警并列出两种域全宽、引导 --physical-scale container；
+//              stdout 仍为纯 JSON；显式 periods / container 不告警（2026-12-23 v1.5.0）
 //
 // 分组：A 尺度入口（纯函数）｜B CLI 三组 20 mm 正例（真实命令 + 读回 STL/JSON）｜C 10/20/40 缩放族（进程内构建 + 读回 STL）
 //       ｜D R96 对照｜E 长方体 / 平移副本 / 球壳｜F 负例｜G CLI slice / cfd-polyMesh 尺度来源读回
@@ -440,11 +442,13 @@ check(`${F}：CLI——开口壳退出 2（容器不合格）；--container-mesh
 //（2026-12-21 补做批：显式开关——静默不改既有求解输入；几何不变，只换 mm 口径）
 if (!QUICK) {
   let gSlice = null, gCfd = null;   // 默认口径的读回值，供开关对照（体积比 = 尺度³、点跨度比 = 尺度）
+  const psStderr = { slice: '', cfd: '', ctrSlice: '' };   // 【D4】默认 / 显式口径各自的 stderr：未显式给 --physical-scale 才告警
   const runCli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: TMP, encoding: 'utf8', timeout: 300_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   check('G CLI slice --container-mesh：JSON 披露 physicalScale.source = periods-convention，层高 = periods mm ÷ 层数，容器原文件尺度另列（mm，非 m）', () => {
     const layers = 40;
     const r = runCli(['slice', '--type', TYPE, '--porosity', '0.75', '--periods', '4', '--resolution', '48', '--layers', String(layers), '--container-mesh', SAMPLES.box20.file, '--out', 'slice20', '--json']);
     assert.equal(r.status, 0, String(r.stderr).slice(0, 300));
+    psStderr.slice = String(r.stderr);
     const j = JSON.parse(r.stdout);
     assert.equal(j.container, 'mesh');
     assert.equal(j.physicalScale.source, 'periods-convention');
@@ -459,6 +463,7 @@ if (!QUICK) {
   check('G CLI mesh --container-mesh --cfd-polyMesh：polyMesh 点坐标为 mm、域全宽 = periods mm（既有约定）；披露字段标明尺度来源与同命令 STL 的差异', () => {
     const r = runCli(['mesh', '--type', TYPE, '--porosity', '0.75', '--periods', '4', '--resolution', '48', '--container-mesh', SAMPLES.box20.file, '--cfd-polyMesh', '--flow-axis', 'z', '--out', 'cfd20.stl', '--json']);
     assert.equal(r.status, 0, String(r.stderr).slice(0, 300));
+    psStderr.cfd = String(r.stderr);
     const j = JSON.parse(r.stdout);
     assert.equal(j.cfdPolyMesh.physicalScale.source, 'periods-convention');
     assert.equal(j.cfdPolyMesh.physicalScale.unit, 'mm');
@@ -499,6 +504,7 @@ if (!QUICK) {
     const layers = 40;
     const r = runCli(['slice', '--type', TYPE, '--porosity', '0.75', '--periods', '4', '--resolution', '48', '--layers', String(layers), '--container-mesh', SAMPLES.box20.file, '--physical-scale', 'container', '--format', 'both', '--out', 'slice20c', '--json']);
     assert.equal(r.status, 0, String(r.stderr).slice(0, 300));
+    psStderr.ctrSlice = String(r.stderr);
     const j = JSON.parse(r.stdout);
     assert.equal(j.physicalScale.source, 'external-stl-container');
     assert.equal(j.physicalScale.unit, 'mm');
@@ -560,6 +566,18 @@ if (!QUICK) {
     const j = JSON.parse(explicit.stdout);
     assert.equal(j.physicalScale.source, 'periods-convention');
     assert.equal(j.physicalScale.domainWidthMm, 4);
+    // 【D4】未显式给 --physical-scale：行为不变（上面各 JSON 已按 periods 约定断言），但 stderr 明确告警并引导 --physical-scale container；
+    // stdout 仍为纯 JSON（告警若串到 stdout，上面的 JSON.parse 会直接抛）。显式 periods / container 不再告警。
+    const WARN = /未指定 --physical-scale/;
+    for (const [name, se] of [['slice', psStderr.slice], ['cfd-polyMesh', psStderr.cfd]]) {
+      assert.match(se, WARN, `${name} 默认口径应在 stderr 告警未指定 --physical-scale`);
+      assert.match(se, /--physical-scale container/, `${name} 告警须引导 --physical-scale container`);
+      assert.match(se, /域全宽 = 4 mm/, `${name} 告警须列出 periods 约定域全宽（实得：${se.slice(0, 200)}）`);
+      assert.match(se, /域全宽 21\.0526 mm/, `${name} 告警须列出容器原文件域全宽 2d = 21.0526 mm（实得：${se.slice(0, 200)}）`);
+      assert.equal(se.split('\n').filter((l) => l.trim()).length, 1, `${name} 告警应为单行`);
+    }
+    assert.doesNotMatch(String(explicit.stderr), WARN, '显式 --physical-scale periods 不应告警');
+    assert.doesNotMatch(psStderr.ctrSlice, WARN, '--physical-scale container 不应告警');
   });
 }
 

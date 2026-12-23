@@ -519,6 +519,17 @@ function parsePhysicalScale(a, hasContainer, usage) {
   return v;
 }
 
+// 【D4 · 2026-12-23】外部容器 + 未显式给 --physical-scale：行为保持默认 periods（兼容路径，既有求解输入不变），
+// 但在 stderr 明确告警并列出两种口径的实际域全宽，引导 --physical-scale container。只写 stderr——--json 时 stdout
+// 仍是纯 JSON（消费方契约）；显式 --physical-scale periods 视为有意选择，不再告警。
+function warnDefaultPhysicalScale(a, psMode, what, periodsMm, containerMm) {
+  if (psMode !== 'periods' || a['physical-scale'] !== undefined) return;
+  const fmt = (v) => String(Math.round(v * 1e4) / 1e4);
+  console.error(`⚠ 外部容器（--container-mesh）未指定 --physical-scale：${what}的 mm 口径沿用默认「periods 约定」`
+    + `（voxel 域全宽 = ${fmt(periodsMm)} mm），与容器原文件毫米尺度（域全宽 ${fmt(containerMm)} mm）不同`
+    + '——需要与同命令 STL / 平台预览同口径时加 --physical-scale container；显式 --physical-scale periods 可消除本告警');
+}
+
 function cmdMesh(a, json) {
   const usage = '用法: node tpms.mjs mesh --type <曲面> --porosity <0~1|百分数> [--periods 6] [--resolution 64] [--container cube|cylinder] [--mode solid_network|shell|gradient_shell] [--porosity-solver exact|legacy] [--specimen-size <总宽mm，默认=periods>] [--out 文件.stl] [--json]（注: 官方容差矩阵标定域 k≤5；k=6 非标定域，薄壁族建议 --periods ≤5；径向双族分区: --region-inner <族> [--region-r 0.55] [--region-blend 0.15]）';
   if (a._.length) die(`多余的位置参数 "${a._.join(' ')}"`, usage);
@@ -644,6 +655,8 @@ function cmdMesh(a, json) {
   // 显式给出即拒绝，不传保持旧行为（绝不静默忽略或错缩放）
   if (a['specimen-size'] !== undefined && (radialM || regionM || meshDomain || cfdPoly))
     die('--specimen-size 暂不支持与 --radial-grad/--region-inner/--container-mesh/--cfd-polyMesh 组合（这些路径有固有毫米尺度/归一域，总宽统一未完成）；不传该参数保持旧行为', usage);
+  // 【D4】仅 polyMesh 的 mm 口径受 --physical-scale 影响（STL 恒为容器原尺度）：不带 --cfd-polyMesh 时不告警
+  if (cfdPoly) warnDefaultPhysicalScale(a, psMode, 'polyMesh', periods, 2 * meshDomain.scale);
   const solver = String(a['porosity-solver'] ?? 'exact');
   if (!['exact', 'legacy'].includes(solver)) die(`未知求解器 "${solver}"，可选 exact|legacy`, usage);
 
@@ -1274,6 +1287,7 @@ function cmdSlice(a, json) {
   // = 容器原文件毫米尺度（wc 域全宽 2d，与 mesh --container-mesh 的 STL 及平台层切预览同口径）
   const psMode = parsePhysicalScale(a, !!mrSlice, usage);
   const domainWidthMm = mrSlice && psMode === 'container' ? 2 * mrSlice.domain.scale : periods;
+  if (mrSlice) warnDefaultPhysicalScale(a, psMode, '层切', periods, 2 * mrSlice.domain.scale);
 
   core.globalBufferPool.reset();
   let vox;

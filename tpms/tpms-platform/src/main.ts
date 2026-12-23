@@ -29,7 +29,7 @@ import { buildSurface } from './geometry/surface-nets';
 import { computeVertexColors, sampleCoolWarmInto } from './geometry/vertex-coloring';
 import { evaluateFieldGPU, probeGpuAvailability, type GpuFieldConfig } from './geometry/webgpu-evaluator';
 import { analyzeSection, analyzeIslands3D, isSolidAt, type SectionAnalysisParams } from './physics/percolation-analysis';
-import { mapGeometry } from './core/manifold-mapping';
+import { mapGeometry, manifoldConfigInWc, manifoldMinRadiusWc, DEFAULT_MANIFOLD_RADIUS_MM, MANIFOLD_RADIUS_RANGE_MM } from './core/manifold-mapping';
 import type { PhysicsMetrics } from './types';
 import { TPMS_FUNCTIONS, getDefaultWeights } from './core/tpms-functions';
 import { correctionFeedback, secantStepIso, secantWins, type SecantFix } from './core/porosity-solver';
@@ -2519,7 +2519,36 @@ let lsAccumSteps = 0;
 let lsRunning = false;
 /** 水平集初始场对应的几何状态；防止改参后把旧 phi 当成新设计应用。 */
 let lsSourceStateKey: string | null = null;
+/** 【R3-9】与 lsPhi 同源的容器掩码（null = 无裁剪 / 内建立方） */
+let lsDomainMask: Uint8Array | null = null;
 let lsAbort: AbortController | null = null;
+/**
+ * 【R3-9】水平集活跃域掩码（R³ 体素中心，phys ∈ [−1,1]）：1 = 容器内活跃，0 = 容器外固定空气。
+ *  - 内建 cube：null（全活跃，优化器走无掩码路径，结果与此前逐位一致）；
+ *  - 内建 cylinder：px² + py² < 1（与 isSolidAt / buildSurface 的 boundAt 同式）；
+ *  - 外部 STL（containerSdf = R 档容器 SDF，(R+1)³ 节点、外正内负）：体素中心的三线性采样 < 0——
+ *    半格点处的三线性插值即 8 个邻节点的均值（上界钳制到 R，同 surface-nets 的 sampleSdf）。
+ */
+function levelSetDomainMask(R: number, containerSdf: Float32Array | null): Uint8Array | null {
+  const cylindrical = !containerSdf && getState().containerShape === 'cylinder';
+  if (!containerSdf && !cylindrical) return null;
+  const N = R + 1;
+  const mask = new Uint8Array(R * R * R);
+  for (let iz = 0; iz < R; iz++) for (let iy = 0; iy < R; iy++) for (let ix = 0; ix < R; ix++) {
+    const i = ix + iy * R + iz * R * R;
+    if (cylindrical) {
+      const x = ((ix + 0.5) / R) * 2 - 1, y = ((iy + 0.5) / R) * 2 - 1;
+      mask[i] = x * x + y * y < 1 ? 1 : 0;
+    } else {
+      let acc = 0;
+      for (let dz = 0; dz <= 1; dz++) for (let dy = 0; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) {
+        acc += containerSdf![Math.min(R, ix + dx) + Math.min(R, iy + dy) * N + Math.min(R, iz + dz) * N * N];
+      }
+      mask[i] = acc / 8 < 0 ? 1 : 0;
+    }
+  }
+  return mask;
+}
 document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => {
   if (lsRunning) return;
   const btnEvolve = document.getElementById('btn-ls-evolve') as HTMLButtonElement | null;
@@ -2533,6 +2562,7 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     lsPhi = null;
     lsSourceStateKey = null;
     lsAccumSteps = 0;
+    lsDomainMask = null;
     if (btnApply) btnApply.style.display = 'none';
   }
   const unsupported = s.type === 'custom' || s.type === 'lidinoid' || s.type === 'splitp' || s.type === 'octo' || s.type === 'karcher' || s.type === 'fks' || s.type === 'fky' || s.type === 'gprime' || s.type === 'fcks' || s.type === 'dprime' || s.type === 'dp' || s.type === 'dd' || s.type === 'dg' || s.type === 'fcky' || s.type === 'cdd' || s.type === 'slotp' || s.type === 'fs' || s.type === 'qstar' || s.type === 'ws' || s.type === 'strutbcc' || s.type === 'strutoctet' || s.hybrid.enabled || s.isoGrad.enabled || s.structureMode !== 'solid_network';
@@ -2540,12 +2570,8 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     if (out) { out.style.display = 'block'; out.textContent = '水平集演化需 solid_network + 内置曲面类型（custom/lidinoid/splitp/混合/壳模式不支持的语义源限制）'; }
     return;
   }
-  // 【第三轮 T4】初始 Φ 取立方域周期场（container: 'cube'），不含外部容器裁剪：外部容器下拒绝演化与应用——
-  // 否则「应用演化结果」会把未裁剪的立方域派生几何登记成容器设计的画面帧（容器上传后旧 phi 因状态键含容器指纹而失效）
-  if (meshCont) {
-    if (out) { out.style.display = 'block'; out.textContent = '外部 STL 容器暂不支持水平集演化（初始场为未裁剪的立方域周期场）——请先移除容器'; }
-    return;
-  }
+  // 【R3-9】初始 Φ 与演化按真实容器裁剪（内置 cylinder / 外部 STL 容器掩码，见 levelSetDomainMask）；
+  // 第三轮 T4 的「外部容器下拒绝演化」守卫随之解除——派生几何不再有未裁剪的立方域可登记。
   lsRunning = true;
   const ac = new AbortController();
   lsAbort = ac;
@@ -2556,26 +2582,40 @@ document.getElementById('btn-ls-evolve')?.addEventListener('click', async () => 
     const R = 16;
     const wFlow = Math.min(1, Math.max(0, Number((document.getElementById('ls-wflow') as HTMLInputElement).value) || 0));
     if (!lsPhi) {
-      // 初始 Φ：当前结构体素场（solid = V < isoUsed）
+      // 初始 Φ：当前结构体素场（solid = V < isoUsed）。
+      // 【R3-9】外部 STL 容器：先确保 R 档容器 SDF 就绪（缓存 miss 时等待 Worker，绝不主线程同步算），
+      // 再按 SDF 掩码裁剪；等待期间设计若已变化则作废本次演化（不把旧容器的场登记给新设计）。
+      let containerSdf: Float32Array | null = null;
+      if (meshCont) {
+        containerSdf = meshSdfFor(R);
+        if (!containerSdf) {
+          await meshSdfEnsure(R);
+          containerSdf = meshCont?.sdfCache.get(R + 1) ?? null;
+        }
+        if (!meshCont || !containerSdf) throw new Error('外部容器 SDF 不可用，无法按容器裁剪水平集初始场');
+        if (geometryStateKey(getState()) !== sourceKey) throw new Error('容器 SDF 计算期间参数已变化，请重新点击演化');
+      }
       const params: SectionAnalysisParams = {
         type: s.type, customFormula: s.customFormula, weights: s.weights,
         periods: s.cellSize, mode: s.structureMode, gradientDir: s.gradientDir,
-        container: 'cube', isoUsed: lastIsoUsed, endplateMm: 0,
+        // 内置 cylinder 由 isSolidAt 的容器边界裁剪；外部 STL 先取未裁剪周期场，再与 SDF 掩码求与
+        container: meshCont ? 'cube' : s.containerShape, isoUsed: lastIsoUsed, endplateMm: 0,
       };
       lsR = R;
       lsIso = lastIsoUsed;
+      lsDomainMask = levelSetDomainMask(R, containerSdf);
       lsPhi = new Float64Array(R * R * R);
       for (let iz = 0; iz < R; iz++) for (let iy = 0; iy < R; iy++) for (let ix = 0; ix < R; ix++) {
         const i = ix + iy * R + iz * R * R;
         const x = ((ix + 0.5) / R) * 2 - 1, y = ((iy + 0.5) / R) * 2 - 1, z = ((iz + 0.5) / R) * 2 - 1;
-        lsPhi[i] = isSolidAt(params, x, y, z) ? 0.05 : -0.05;
+        lsPhi[i] = (!lsDomainMask || lsDomainMask[i] === 1) && isSolidAt(params, x, y, z) ? 0.05 : -0.05;
       }
       lsAccumSteps = 0;
       lsSourceStateKey = sourceKey;
     }
     if (ac.signal.aborted) throw new HeavySimCancelledError('用户已取消水平集演化');
     const res = await runLevelSetAsync(
-      { R: lsR, phi0: lsPhi, steps: 10, wStiff: 1, wFlow, reinitEvery: 10 },
+      { R: lsR, phi0: lsPhi, steps: 10, wStiff: 1, wFlow, reinitEvery: 10, ...(lsDomainMask ? { domainMask: lsDomainMask } : {}) },
       {
         signal: ac.signal,
         onProgress: (p) => {
@@ -2641,16 +2681,24 @@ document.getElementById('btn-ls-apply')?.addEventListener('click', async () => {
     gpuSeq++;
     const { phiToVField } = await loadLevelSet();
     const vField = phiToVField(lsPhi, lsR, lsIso);
-    // 经 gpuVField 注入既有 Surface Nets 管线（水密提取，分辨率 = lsR）
+    // 经 gpuVField 注入既有 Surface Nets 管线（水密提取，分辨率 = lsR）。
+    // 【R3-9】按真实容器裁剪：内置 cylinder 交给 buildSurface 的容器边界；外部 STL 带 R 档容器 SDF（缺则拒绝，
+    // 不得把未裁剪的派生几何登记成容器设计的画面帧）。
+    const containerParams = meshContParams(lsR);
+    if (meshCont && !containerParams.containerMeshSdf) {
+      flashToast('应用失败：外部容器 SDF 未就绪，请稍后重试');
+      return;
+    }
     const params: BuildParams = {
       type: s.type, iso: lsIso, periods: s.cellSize,
       resolution: lsR, targetPorosity: undefined as unknown as number,
       weights: s.weights, structureMode: 'solid_network',
-      containerShape: 'cube', thickness: s.thickness,
+      containerShape: s.containerShape, thickness: s.thickness,
       gradientDir: s.gradientDir, hybrid: s.hybrid,
       customFormula: '', preview: false,
       gpuVField: vField,
       mmPerWc: effMm(s),
+      ...containerParams,
     };
     const res = buildSurface(params);
     if (res.type !== 'result' || !res.positions || !res.normals || !res.indices) {
@@ -3005,6 +3053,40 @@ function fieldAvailable(s: AppState): boolean {
   return s.hybrid.enabled || s.structureMode === 'gradient_shell';
 }
 
+/** 最近一次弹出防折叠提示的设计键（同一设计只提示一次；画面帧重放不刷屏） */
+let manifoldFoldWarnKey: string | null = null;
+/**
+ * 【R3-11】非欧映射防折叠校验（mm 口径）：界面 radius（mm）先换算到 wc 域，再与域半宽比较
+ * （圆柱 R > 域半宽；环面 R·0.4 > 域半宽 且 R > R·0.4 + 域半宽）。返回面向用户的提示，合法返回 null。
+ * 仅提示不阻断——与 2026-09-20 走查以来的口径一致。
+ */
+function manifoldFoldWarning(s: Readonly<AppState>): string | null {
+  const kind = s.manifold?.kind ?? 'identity';
+  if (kind === 'identity') return null;
+  const mmPerWc = currentMmPerWc(s);
+  const cfgWc = manifoldConfigInWc(s.manifold, mmPerWc);
+  const minWc = manifoldMinRadiusWc(kind, cfgWc, Math.PI * s.cellSize);
+  if (minWc === null || (cfgWc.radius ?? 0) > minWc) return null;
+  const kindLabel = kind === 'cylinder' ? '圆柱弯曲' : '环面闭合';
+  return `非欧映射：${kindLabel}会折叠自交——弯曲半径 R=${(s.manifold.radius ?? DEFAULT_MANIFOLD_RADIUS_MM).toFixed(1)} mm ≤ 防折叠下限 ${(minWc * mmPerWc).toFixed(2)} mm（域半宽 ${(Math.PI * s.cellSize * mmPerWc).toFixed(2)} mm${kind === 'torus' ? '，另需 R×0.4 大于域半宽' : ''}）。请增大 R 或减小单元尺寸 / 试样总宽`;
+}
+/**
+ * 【R3-11】弯曲半径滑块范围随当前设计走：下限抬到防折叠阈值之上（mm，按 step 上取整），
+ * 上限保证可调范围 ≥ 4× 下限；无折叠约束的族与外部容器尺度非法时保持 index.html 的静态范围。
+ */
+function syncManifoldRadiusBounds(s: Readonly<AppState>): void {
+  const mr = document.getElementById('manifold-radius') as HTMLInputElement | null;
+  if (!mr) return;
+  const step = Number(mr.step) || 0.5;
+  let minMm = MANIFOLD_RADIUS_RANGE_MM.min;
+  try {
+    const mmPerWc = currentMmPerWc(s);
+    const minWc = manifoldMinRadiusWc(s.manifold?.kind ?? 'identity', manifoldConfigInWc(s.manifold, mmPerWc), Math.PI * s.cellSize);
+    if (minWc !== null) minMm = Math.max(minMm, (Math.floor((minWc * mmPerWc) / step) + 1) * step);
+  } catch { /* 外部容器尺度非法：保持静态下限（构建侧另有 fail-closed 报错） */ }
+  mr.min = String(minMm);
+  mr.max = String(Math.max(MANIFOLD_RADIUS_RANGE_MM.max, Math.ceil((minMm * 4) / step) * step));
+}
 
 // ── 几何应用 ─────────────────────────────────────────────
 function applyGeometry(
@@ -3052,11 +3134,18 @@ function applyGeometry(
   // 否则缓存命中时会在已映射坐标上再次映射。恒等映射仍保持零拷贝。
   let renderPositions = positions;
   let renderNormals = normals;
-  const manifold = s0.manifold ?? { kind: 'identity', radius: 15, scale: 1.4, axis: 'z' };
+  const manifold = s0.manifold ?? { kind: 'identity', radius: DEFAULT_MANIFOLD_RADIUS_MM, scale: 1.4, axis: 'z' };
   if (manifold.kind !== 'identity' && manifold.kind !== undefined) {
     renderPositions = positions.slice();
     renderNormals = normals.slice();
-    mapGeometry(manifold.kind, manifold, { half: Math.PI * s0.cellSize }, renderPositions);
+    // 【R3-11】界面 radius 的单位是 mm；顶点在 wc 域（1 wc = currentMmPerWc(s0) 毫米），先换算再映射。
+    // 防折叠校验同一口径（manifoldFoldWarning）；画面帧会多次重放，同一设计只提示一次。
+    const manifoldWc = manifoldConfigInWc(manifold, currentMmPerWc(s0));
+    mapGeometry(manifold.kind, manifoldWc, { half: Math.PI * s0.cellSize }, renderPositions);
+    const foldKey = geometryStateKey(s0);
+    const foldMsg = manifoldFoldWarning(s0);
+    if (foldMsg && manifoldFoldWarnKey !== foldKey) { manifoldFoldWarnKey = foldKey; flashToast(foldMsg); }
+    else if (!foldMsg) manifoldFoldWarnKey = null;
     const tmpGeo = new THREE.BufferGeometry();
     tmpGeo.setAttribute('position', new THREE.Float32BufferAttribute(renderPositions, 3));
     tmpGeo.setIndex(new THREE.BufferAttribute(indices.slice(), 1));
@@ -4618,22 +4707,11 @@ function bindNeuralManifold(): void { // 神经场锚点与流形映射
   const MANIFOLD_LABEL: Record<string, string> = {
     identity: '无（平面周期）', cylinder: '圆柱弯曲', torus: '环面闭合', hyperbolic: '双曲径向', metric: '应力线各向异性', poincare: '庞加莱双曲度规',
   };
-  // 非欧映射几何约束守卫（提示不阻断——manifold-mapping.ts 注释口径：圆柱需 R>域半宽，
-  // 环面需 R₂=R×0.4>域半宽 且 R>R₂+域半宽；域半宽=π×单元尺寸。此前仅 field-note 文档
-  // 披露无运行时提示，2026-09-20 走查登记后补齐）
+  // 非欧映射几何约束守卫（提示不阻断）：口径见 manifoldFoldWarning（R3-11 起按 mm 换算到 wc 域后比较；
+  // 2026-09-20 走查登记后补齐运行时提示，此前仅 field-note 文档披露）
   const warnManifoldRadius = () => {
-    const st = getState();
-    if (st.manifold.kind === 'identity') return;
-    const half = Math.PI * st.cellSize;
-    const R = st.manifold.radius;
-    if (st.manifold.kind === 'cylinder' && R <= half) {
-      flashToast(`非欧映射：圆柱 R=${R.toFixed(1)} ≤ 域半宽 ${half.toFixed(1)}（π×单元尺寸），弯曲可能自交——建议增大 R 或降低单元尺寸`);
-    } else if (st.manifold.kind === 'torus') {
-      const R2 = R * 0.4;
-      if (R2 <= half || R <= R2 + half) {
-        flashToast(`非欧映射：环面双半径约束不满足（需 R×0.4>${half.toFixed(1)} 且 R>R×0.4+${half.toFixed(1)}），弯曲可能自交`);
-      }
-    }
+    const msg = manifoldFoldWarning(getState());
+    if (msg) flashToast(msg);
   };
   const manifoldSel = document.getElementById('manifold-kind') as HTMLSelectElement | null;
   if (manifoldSel) {
@@ -5148,7 +5226,7 @@ function syncUI(s: AppState): void {
   const msel = document.getElementById('manifold-kind') as HTMLSelectElement | null;
   if (msel) msel.value = s.manifold.kind;
   const mr = document.getElementById('manifold-radius') as HTMLInputElement | null;
-  if (mr) { mr.value = String(s.manifold.radius); const mv = document.getElementById('manifold-radius-value'); if (mv) mv.textContent = s.manifold.radius.toFixed(1); }
+  if (mr) { syncManifoldRadiusBounds(s); mr.value = String(s.manifold.radius); const mv = document.getElementById('manifold-radius-value'); if (mv) mv.textContent = s.manifold.radius.toFixed(1); }
 
   // 着色模式：高亮 + 场口径非法时置灰禁用（状态里残留的非法 'field' 由
   // effectiveColoring 在重建参数处优雅回退，这里只负责视觉一致）

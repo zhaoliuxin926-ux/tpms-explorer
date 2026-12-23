@@ -21,6 +21,10 @@
  * 【柔度口径】线弹性单步的外功 U = ½·F·δ（reaction × strain / 2）——线弹性范围内
  *   精确等于应变能，门禁 36 断言其单调下降。
  *
+ * 【容器掩码（R3-9）】LevelSetParams.domainMask：1 = 容器内活跃域，0 = 容器外固定空气（Φ 恒 −0.05）。
+ *   初始场与每步演化（含再初始化）之后都强制执行，界面不得越过容器壁；固相分数、体积偏置与
+ *   界面零均值只统计活跃域。不传掩码 = 全域立方盒，行为与此前逐位一致。
+ *
  * 【诚实边界】体素级 4/6 邻域界面敏感度（非连续伴随法拓扑导数）；柔度为线性
  *   弹性口径（无塑性/大变形）；流阻敏感度为标量压力梯度代理（非完整 Navier-Stokes）。
  */
@@ -52,7 +56,16 @@ export interface LevelSetParams {
   minSolid?: number;
   /** 上限（默认 0.95） */
   maxSolid?: number;
+  /**
+   * 【R3-9】容器掩码（长度 R³，与 phi0 同序）：1 = 容器内活跃域，0 = 容器外固定空气。
+   * 给出时：掩码 0 处的 Φ 在初始场与每步演化后恒为 DOMAIN_AIR（不参与演化）；固相分数、
+   * 体积 Lagrange 偏置与界面零均值只统计活跃域。缺省或全 1 时与无掩码路径逐位一致。
+   */
+  domainMask?: Uint8Array;
 }
+
+/** 容器外固定空气的 Φ 值（与初始场空气侧 ±0.05 同口径，小于再初始化后的一个格距） */
+const DOMAIN_AIR = -0.05;
 
 export interface LevelSetResult {
   /** 终态符号场 */
@@ -61,7 +74,7 @@ export interface LevelSetResult {
   compliance: number[];
   /** 每步平均界面 |∇p|（流阻代理；wFlow=0 时不计） */
   flowProxy: number[];
-  /** 每步固相体积分数 */
+  /** 每步固相体积分数（给了 domainMask 时相对容器内活跃域） */
   solidFraction: number[];
   /** 终态界面 |∇Φ| 均值（再初始化质量诊断，理想 ≈ 1） */
   gradNormMean: number;
@@ -111,6 +124,24 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
   const h = 2 / R;
   const phi = new Float64Array(params.phi0);
   if (phi.length !== n) throw new Error(`phi0 长度 ${phi.length} ≠ R³ = ${n}`);
+  // 【R3-9】容器掩码：0 = 容器外固定空气，1 = 容器内活跃域。inactive 为 null（未给掩码或全活跃）
+  // 时所有分支与无掩码路径逐位一致（activeCount = n、enforceDomain 空操作）。
+  const domainMask = params.domainMask ?? null;
+  if (domainMask && domainMask.length !== n) throw new Error(`domainMask 长度 ${domainMask.length} ≠ R³ = ${n}`);
+  let activeCount = n;
+  let inactive: number[] | null = null;
+  if (domainMask) {
+    inactive = [];
+    for (let i = 0; i < n; i++) if (!domainMask[i]) inactive.push(i);
+    if (inactive.length === n) throw new Error('domainMask 全为 0：容器内没有活跃体素');
+    activeCount = n - inactive.length;
+    if (inactive.length === 0) inactive = null;
+  }
+  const inDomain = (i: number): boolean => inactive === null || domainMask![i] !== 0;
+  const enforceDomain = (): void => {
+    if (inactive) for (const i of inactive) phi[i] = DOMAIN_AIR;
+  };
+  enforceDomain();
   const wStiff = params.wStiff ?? 1;
   const wFlow = params.wFlow ?? 0;
   const dt = params.dt ?? 0.15;
@@ -127,7 +158,7 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
   const countSolid = (): number => {
     let c = 0;
     for (let i = 0; i < n; i++) if (phi[i] > 0) c++;
-    return c / n;
+    return c / activeCount;
   };
   solidFraction.push(countSolid());
 
@@ -191,7 +222,8 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
     const sens = new Float64Array(n);
     refreshMasks();
     const hInt = 1.5 * h;
-    const isInterface = (i: number): boolean => Math.abs(phi[i]) <= hInt;
+    // 界面体素只在活跃域内取（容器外固定空气不参与零均值）
+    const isInterface = (i: number): boolean => inDomain(i) && Math.abs(phi[i]) <= hInt;
 
     // 刚度项：线弹性单步 VM 场（求解深度压低——线性问题首轮即真解，NR 深迭代纯 churn：
     // 27 轮 5.4s 实测；敏感性只需 VM 相对分布）
@@ -264,6 +296,7 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
       for (let i = 0; i < n; i++) {
         phi[i] = (solidMask[i] ? 1 : -1) * (solidMask[i] ? dToVoid[i] : dToSolid[i]) * h;
       }
+      enforceDomain();   // 容器外回到固定空气（不随再初始化变成距离场）
     }
 
     const sens = sensitivity();
@@ -285,6 +318,7 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
       phiNew[i] = phi[i] - dt * v * g;
     }
     phi.set(phiNew);
+    enforceDomain();   // 容器外恒为空气：界面不得越过容器壁
     removeIslands();
     solidFraction.push(countSolid());
   }
@@ -298,6 +332,7 @@ export function evolveLevelSet(params: LevelSetParams): LevelSetResult {
   for (let i = 0; i < n; i++) {
     phi[i] = (solidMask[i] ? 1 : -1) * (solidMask[i] ? dToVoid[i] : dToSolid[i]) * h;
   }
+  enforceDomain();
   let gSum = 0, gCnt = 0;
   for (let iz = 1; iz < R - 1; iz++) for (let iy = 1; iy < R - 1; iy++) for (let ix = 1; ix < R - 1; ix++) {
     const i = ix + iy * R + iz * R * R;

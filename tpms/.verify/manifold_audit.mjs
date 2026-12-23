@@ -10,6 +10,7 @@
  *  - 单位一致性：identity 恒等；
  *  - 脚本导出一致（G 段，2026-12-21）：Python 脚本的映射块与平台 mapPoint 逐点一致（mm ↔ wc 换算口径），
  *    MATLAB 脚本径向族口径同 Python（源码钉）。需 python3 + numpy。
+ *  - 真 mm 半径（H 段，2026-12-23 R3-11）：界面 radius（mm）→ wc 域换算、防折叠下界、三处缺省值与滑块范围同源。
  *
  * 运行：node manifold_audit.mjs
  */
@@ -28,9 +29,10 @@ const BUNDLE = join(tmpdir(), 'tpms_manifold_audit_bundle.mjs');
 {
   const entry = join(tmpdir(), `tpms_manifold_audit_entry_${process.pid}.ts`);
   writeFileSync(entry, [
-    `export { mapGeometry, mapPoint, jacobianDet } from ${JSON.stringify(join(PLATFORM, 'src/core/manifold-mapping.ts'))};`,
+    `export { mapGeometry, mapPoint, jacobianDet, radiusMmToWc, manifoldConfigInWc, manifoldMinRadiusWc, MANIFOLD_RADIUS_RANGE_MM, DEFAULT_MANIFOLD_RADIUS_MM } from ${JSON.stringify(join(PLATFORM, 'src/core/manifold-mapping.ts'))};`,
     `export { buildSurface } from ${JSON.stringify(join(PLATFORM, 'src/geometry/surface-nets.ts'))};`,
     `export { buildPythonScript, buildMatlabScript } from ${JSON.stringify(join(PLATFORM, 'src/export/script-exporter.ts'))};`,
+    `export { DEFAULT_STATE } from ${JSON.stringify(join(PLATFORM, 'src/types.ts'))};`,
     `export type { ManifoldKind, ManifoldConfig } from ${JSON.stringify(join(PLATFORM, 'src/core/manifold-mapping.ts'))};`,
   ].join('\n'));
   const rolldown = join(PLATFORM, 'node_modules/.bin/rolldown' + (process.platform === 'win32' ? '.cmd' : ''));
@@ -38,7 +40,7 @@ const BUNDLE = join(tmpdir(), 'tpms_manifold_audit_bundle.mjs');
   if (r.status !== 0) { console.error('rolldown 打包失败:', r.stdout, r.stderr); process.exit(1); }
   try { rmSync(entry, { force: true }); } catch { /* 忽略 */ }
 }
-const { mapGeometry, mapPoint, jacobianDet, buildSurface, buildPythonScript, buildMatlabScript } = await import(pathToFileURL(BUNDLE));
+const { mapGeometry, mapPoint, jacobianDet, radiusMmToWc, manifoldConfigInWc, manifoldMinRadiusWc, MANIFOLD_RADIUS_RANGE_MM, DEFAULT_MANIFOLD_RADIUS_MM, buildSurface, buildPythonScript, buildMatlabScript, DEFAULT_STATE } = await import(pathToFileURL(BUNDLE));
 
 let pass = 0, fail = 0;
 const ok = (name, detail = '') => { pass++; console.log(`  ✓ ${name}${detail ? ` — ${detail}` : ''}`); };
@@ -261,9 +263,11 @@ console.log('\n[F] 主线程缓存保持未映射规范几何');
   const begin = mainSrc.indexOf('function applyGeometry(');
   const end = mainSrc.indexOf('// ── Worker 回调', begin);
   const applySrc = begin >= 0 && end > begin ? mainSrc.slice(begin, end) : '';
+  // 【R3-11】调用处先把界面 mm 半径换算到 wc 域（manifoldConfigInWc），再以 wc 配置调 mapGeometry——两行一并钉住
   const clonesCanonicalArrays = applySrc.includes('renderPositions = positions.slice();')
     && applySrc.includes('renderNormals = normals.slice();')
-    && applySrc.includes('mapGeometry(manifold.kind, manifold, { half: Math.PI * s0.cellSize }, renderPositions);');
+    && applySrc.includes('const manifoldWc = manifoldConfigInWc(manifold, currentMmPerWc(s0));')
+    && applySrc.includes('mapGeometry(manifold.kind, manifoldWc, { half: Math.PI * s0.cellSize }, renderPositions);');
   const bindsMappedCopies = applySrc.includes("new THREE.Float32BufferAttribute(renderPositions, 3)")
     && applySrc.includes("new THREE.Float32BufferAttribute(renderNormals, 3)");
   clonesCanonicalArrays && bindsMappedCopies
@@ -274,10 +278,11 @@ console.log('\n[F] 主线程缓存保持未映射规范几何');
 // ────────────────────────────── G. 脚本导出的映射块 = 平台映射 ──────────────────────────────
 console.log('\n[G] Python 脚本导出的非欧度规映射块与平台 mapPoint 逐点一致（需 python3 + numpy）');
 {
-  // 平台口径：applyGeometry 在 wc 域（[-π·k, π·k]，k = 周期数）上映射，radius 取 wc 原值、half = π·k；导出时顶点 × mm/wc
-  // （= width_mm ÷ 2π·k）。脚本的 mesh.points 为 mm：须先 × 2π·k/width_mm 换回 wc。
+  // 平台口径：applyGeometry 在 wc 域（[-π·k, π·k]，k = 周期数）上映射，half = π·k；界面 radius 自 v1.5.0（R3-11）
+  // 起为真实 mm，调用处经 manifoldConfigInWc 换算成 wc（radius ÷ mmPerWc）；导出时顶点 × mm/wc（= width_mm ÷ 2π·k）。
+  // 脚本的 mesh.points 为 mm：须先 × 2π·k/width_mm 换回 wc，R0 同样 × K2R。
   // 【第三轮补做 2026-12-21】旧脚本 K2R = 2π/width_mm（域压成 [-π, π]）且 R0 再乘 K2R，cylinder/torus 的 half 还多乘了 K2R
-  // （= 2π²，整圈卷曲只剩约 57°）——与平台导出的几何逐点偏差达映射后尺寸的 17%–330%（identity / metric 除外）。
+  // （= 2π²，整圈卷曲只剩约 57°）——当时平台 radius 实为 wc 原值，脚本改为跟随；【R3-11】平台改真 mm 后脚本回到 R0 = radius × K2R。
   const mkState = (over) => ({
     type: 'gyroid', porosity: 60, cellSize: 2, thickness: 1, weights: [1, 1, 1, 1],
     structureMode: 'solid_network', containerShape: 'cube', gradientDir: 'z', endplateMm: 0,
@@ -338,12 +343,13 @@ console.log('\n[G] Python 脚本导出的非欧度规映射块与平台 mapPoint
       const r = spawnSync(py, [harness, ptsFile, resFile], { encoding: 'utf8', timeout: 120_000 });
       if (r.status !== 0) { pyError = (r.stderr || r.stdout || String(r.error || '')).slice(0, 240); break; }
       const got = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
-      // 平台参考：wc = mm ÷ mmPerWc；mapPoint(kind, cfg, { half: π·k }, wc)；结果 × mmPerWc
+      // 平台参考：wc = mm ÷ mmPerWc；radius（mm）经 manifoldConfigInWc 换算到 wc；mapPoint(kind, cfgWc, { half: π·k }, wc)；结果 × mmPerWc
       const mmPerWc = w / (TAU * k);
+      const manifoldWc = manifoldConfigInWc(manifold, mmPerWc);
       const out = [0, 0, 0];
       let maxAbs = 0, maxRef = 0;
       pts.forEach((p, idx) => {
-        mapPoint(manifold.kind, manifold, { half: Math.PI * k }, p[0] / mmPerWc, p[1] / mmPerWc, p[2] / mmPerWc, out);
+        mapPoint(manifold.kind, manifoldWc, { half: Math.PI * k }, p[0] / mmPerWc, p[1] / mmPerWc, p[2] / mmPerWc, out);
         for (let a = 0; a < 3; a++) {
           maxAbs = Math.max(maxAbs, Math.abs(out[a] * mmPerWc - got[idx][a]));
           maxRef = Math.max(maxRef, Math.abs(out[a] * mmPerWc));
@@ -358,14 +364,70 @@ console.log('\n[G] Python 脚本导出的非欧度规映射块与平台 mapPoint
       : bad(`${name}：脚本映射块 ≠ 平台`, `maxRel=${maxRel.toExponential(3)}（容差 1e-12）`);
   }
   rmSync(work, { recursive: true, force: true });
-  // MATLAB 脚本只实现径向族（poincare/hyperbolic）：口径须与 Python 一致。本门不执行 MATLAB（无解释器时仅源码钉）
+  // MATLAB 脚本只实现径向族（poincare/hyperbolic）：口径须与 Python 一致（R3-11：R0 = radius(mm) × K2R，只定义一次）。本门不执行 MATLAB（无解释器时仅源码钉）
   const ml = buildMatlabScript(mkState({ cellSize: 2, specimenSizeMm: 10, manifold: { kind: 'poincare', radius: 12 } }));
-  const mlOk = ml.includes('K2R = 2 * pi * cell_size / width_mm;') && !/R0 = [^;\n]*\* K2R;/.test(ml) && (ml.match(/R0 = 12;/g) ?? []).length === 2;
+  const mlOk = ml.includes('K2R = 2 * pi * cell_size / width_mm;') && (ml.match(/R0 = 12 \* K2R;/g) ?? []).length === 1 && !/R0 = 12;/.test(ml);
   mlOk
-    ? ok('MATLAB 脚本径向族口径同 Python（K2R = 2π·k/width_mm、R0 = radius 原值；源码钉）')
+    ? ok('MATLAB 脚本径向族口径同 Python（K2R = 2π·k/width_mm、R0 = radius(mm) × K2R 且只定义一次；源码钉）')
     : bad('MATLAB 脚本径向族口径与平台不一致', 'K2R / R0 写法回退');
 }
 
+// ────────────────────────────── H. 真 mm 半径（R3-11） ──────────────────────────────
+console.log('\n[H] 界面 radius 为真实毫米（R3-11）：mm → wc 换算、防折叠下界、缺省值与滑块范围同源');
+{
+  const TAU = Math.PI * 2;
+  // H1 换算自洽：R_wc × mmPerWc = R_mm，覆盖自动口径 / 显式总宽 / 外部容器（d/π）三种 mmPerWc
+  const calibers = [['自动 k=3', 3 / TAU], ['显式 10 mm k=2', 10 / (TAU * 2)], ['外部容器 d=10.5', 10.5 / Math.PI]];
+  let roundTripMax = 0;
+  for (const [, mmPerWc] of calibers) for (const rMm of [1, 3, 15, 200]) roundTripMax = Math.max(roundTripMax, Math.abs(radiusMmToWc(rMm, mmPerWc) * mmPerWc - rMm));
+  let threw = false;
+  try { radiusMmToWc(3, 0); } catch { threw = true; }
+  roundTripMax <= 1e-12 && threw
+    ? ok(`radiusMmToWc 三种口径往返一致（max |R_wc·mmPerWc − R_mm| = ${roundTripMax.toExponential(1)}），mmPerWc ≤ 0 抛错`)
+    : bad('radiusMmToWc 换算不自洽', `roundTrip=${roundTripMax} threw=${threw}`);
+  // H2 整份配置换算：其余字段原样、radius 缺省取 DEFAULT_MANIFOLD_RADIUS_MM
+  const cfgWc = manifoldConfigInWc({ kind: 'torus', tubeRatio: 0.55, scale: 2, axis: 'x' }, 0.5);
+  const cfgDef = manifoldConfigInWc({ kind: 'cylinder' }, 0.25);
+  cfgWc.radius === 6 && cfgWc.tubeRatio === 0.55 && cfgWc.scale === 2 && cfgWc.axis === 'x' && cfgWc.kind === 'torus' && cfgDef.radius === DEFAULT_MANIFOLD_RADIUS_MM / 0.25
+    ? ok('manifoldConfigInWc 只换算 radius（tubeRatio / scale / axis / kind 原样），缺省半径取 DEFAULT_MANIFOLD_RADIUS_MM')
+    : bad('manifoldConfigInWc 换算了不该动的字段或缺省半径不对', JSON.stringify([cfgWc, cfgDef]));
+  // H3 防折叠下界（wc 域）：cylinder = half；torus = max(half/0.4, half/0.6) = 2.5·half；径向 / 度量族无约束
+  const half = Math.PI * 4;
+  const minCyl = manifoldMinRadiusWc('cylinder', { kind: 'cylinder', radius: 1 }, half);
+  const minTor = manifoldMinRadiusWc('torus', { kind: 'torus', radius: 1 }, half);
+  const minTor55 = manifoldMinRadiusWc('torus', { kind: 'torus', radius: 1, tubeRatio: 0.55 }, half);
+  const othersFree = ['identity', 'hyperbolic', 'metric', 'poincare'].every((k) => manifoldMinRadiusWc(k, { kind: k, radius: 1 }, half) === null);
+  // 下界处恰好折叠（rad = R − half ≤ 0）；略大于下界即安全
+  const foldAtMin = minCyl - half <= 0 && minCyl * 1.001 - half > 0;
+  Math.abs(minCyl - half) <= 1e-12 && Math.abs(minTor - 2.5 * half) <= 1e-12 && Math.abs(minTor55 - Math.max(half / 0.55, half / 0.45)) <= 1e-12 && othersFree && foldAtMin
+    ? ok(`防折叠下界：cylinder = 域半宽（k=4：${minCyl.toFixed(3)} wc），torus = max(half/ratio, half/(1−ratio))（0.4：${minTor.toFixed(3)} wc；0.55：${minTor55.toFixed(3)} wc），其余族无约束`)
+    : bad('防折叠下界与映射几何约束不一致', JSON.stringify({ minCyl, minTor, minTor55, othersFree }));
+  // H4 缺省值与范围同源：DEFAULT_STATE.radius = DEFAULT_MANIFOLD_RADIUS_MM = 滑块 value = 3 mm；滑块 min/max = MANIFOLD_RADIUS_RANGE_MM；
+  // mfr 钳制同范围；manifold-mapping 两处兜底（manifoldConfigInWc / mapPoint）都引用常量而非裸数字
+  // （首跑即抓到兜底常量 6 mm 与界面缺省 3 mm 分叉——radius 缺失时会静默换出两倍半径）
+  const html = readFileSync(join(PLATFORM, 'index.html'), 'utf8');
+  const slider = /<input aria-label="弯曲半径 R \(mm\) ([\d.]+)" type="range" id="manifold-radius" min="(\d+)" max="(\d+)" value="([\d.]+)" step="([\d.]+)">/.exec(html);
+  const urlSrc = readFileSync(join(PLATFORM, 'src/url-params.ts'), 'utf8');
+  const mappingSrc = readFileSync(join(PLATFORM, 'src/core/manifold-mapping.ts'), 'utf8');
+  const labelVal = /id="manifold-radius-value">([\d.]+)</.exec(html)?.[1];
+  const fallbackCount = (mappingSrc.match(/\?\? DEFAULT_MANIFOLD_RADIUS_MM/g) ?? []).length;
+  const fallbackPinned = fallbackCount === 2 && !/\?\? \d+\b[,)]/.test(mappingSrc);
+  const defaultsOk = DEFAULT_STATE.manifold.radius === DEFAULT_MANIFOLD_RADIUS_MM && DEFAULT_MANIFOLD_RADIUS_MM === 3 && !!slider && Number(slider[4]) === 3 && Number(slider[1]) === 3
+    && Number(slider[2]) === MANIFOLD_RADIUS_RANGE_MM.min && Number(slider[3]) === MANIFOLD_RADIUS_RANGE_MM.max && labelVal === '3.0'
+    && urlSrc.includes("clamp(q.get('mfr'), MANIFOLD_RADIUS_RANGE_MM.min, MANIFOLD_RADIUS_RANGE_MM.max, 3)") && fallbackPinned;
+  defaultsOk
+    ? ok(`缺省 3 mm / 范围 ${MANIFOLD_RADIUS_RANGE_MM.min}–${MANIFOLD_RADIUS_RANGE_MM.max} mm 同源（types.ts DEFAULT_STATE、manifold-mapping 兜底 ×${fallbackCount}、index.html 滑块与读数、url-params mfr 钳制）`)
+    : bad('radius 缺省值或范围不同源', JSON.stringify({ state: DEFAULT_STATE.manifold.radius, fallback: DEFAULT_MANIFOLD_RADIUS_MM, fallbackCount, fallbackPinned, slider: slider?.slice(1), labelVal }));
+  // H5 界面运行时提示口径：main.ts 用 manifoldConfigInWc + manifoldMinRadiusWc 判定（mm 提示），滑块下限随设计抬高
+  const mainSrc2 = readFileSync(join(PLATFORM, 'src/main.ts'), 'utf8');
+  const uiOk = mainSrc2.includes('const minWc = manifoldMinRadiusWc(kind, cfgWc, Math.PI * s.cellSize);')
+    && mainSrc2.includes('const minWc = manifoldMinRadiusWc(s.manifold?.kind ?? \'identity\', manifoldConfigInWc(s.manifold, mmPerWc), Math.PI * s.cellSize);')
+    && !mainSrc2.includes("flashToast(`非欧映射：圆柱 R=${R.toFixed(1)} ≤ 域半宽");
+  uiOk
+    ? ok('防折叠提示与滑块动态下限走同一 mm→wc 口径（manifoldFoldWarning / syncManifoldRadiusBounds 源码钉）')
+    : bad('防折叠提示口径回退', 'main.ts 未按 mm→wc 口径判定');
+}
+
 console.log(`\n== RESULT: ${pass} PASS / ${fail} FAIL ==`);
-  if (pass < 21) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 21（恒真/集体跳过防护，2026-09-04 审查纳管；2026-12-21 补 G 段 6 条）'); process.exit(1); }
+  if (pass < 26) { console.error('GUARD FAIL: 断言执行数 ' + pass + ' < 基线 26（恒真/集体跳过防护，2026-09-04 审查纳管；2026-12-21 补 G 段 6 条；2026-12-23 补 H 段 5 条）'); process.exit(1); }
 process.exit(fail ? 1 : 0);

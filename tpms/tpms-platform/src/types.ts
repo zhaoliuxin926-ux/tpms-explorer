@@ -159,7 +159,8 @@ export const DEFAULT_STATE: AppState = {
     blendWidth: 1.0,
     axis: 'x',
   },
-  manifold: { kind: 'identity', radius: 15, scale: 1.4, axis: 'z' },
+  // 【R3-11】radius 单位 mm（v1.5.0 起，此前实际按 wc 原值使用）：缺省 3 mm > 默认 3 周期试样的半宽 1.5 mm（自动口径）
+  manifold: { kind: 'identity', radius: 3, scale: 1.4, axis: 'z' },
   gpuAccelerate: true,
   stress: { preset: 'none', strength: 0.5, anisotropy: 1.6 },
   hierarchical: { enabled: false, microType: 'diamond', frequency: 4, amplitude: 0.25 },

@@ -74,6 +74,8 @@ export interface CompressionTwinWireParams {
 export interface LevelSetWireParams {
   R: number;
   phi0Buffer: ArrayBuffer;
+  /** 【R3-9】容器掩码（Uint8Array 的独立拷贝，transfer 后在 Worker 侧重建） */
+  domainMaskBuffer?: ArrayBuffer;
   steps: number;
   wStiff?: number;
   wFlow?: number;
@@ -278,6 +280,7 @@ function handleLevelSet(id: number, wire: LevelSetWireParams): void {
     R: wire.R,
     phi0,
     steps: wire.steps,
+    ...(wire.domainMaskBuffer ? { domainMask: new Uint8Array(wire.domainMaskBuffer) } : {}),
     ...(wire.wStiff !== undefined ? { wStiff: wire.wStiff } : {}),
     ...(wire.wFlow !== undefined ? { wFlow: wire.wFlow } : {}),
     ...(wire.dt !== undefined ? { dt: wire.dt } : {}),

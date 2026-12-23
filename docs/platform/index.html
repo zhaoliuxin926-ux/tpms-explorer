@@ -1231,7 +1231,7 @@ window.addEventListener('error', function(e) {
   }
 }, true);
 </script>
-  <script type="module" crossorigin src="./assets/index-BbrRvvB4.js"></script>
+  <script type="module" crossorigin src="./assets/index-CdCA20Qg.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-DK3Fl9T5.js">
   <link rel="modulepreload" crossorigin href="./assets/gibson-ashby-CfdDFGgz.js">
   <link rel="modulepreload" crossorigin href="./assets/inverse-design-B5GZY3TP.js">
@@ -1629,11 +1629,12 @@ window.addEventListener('error', function(e) {
           <div class="lbl"><span>映射类型</span></div>
           <select id="manifold-kind" style="width:100%;margin-top:4px;padding:6px;border-radius:8px;background:rgba(255,255,255,.05);color:inherit;border:1px solid rgba(255,255,255,.14)">
           </select>
-          <div id="manifold-radius-row" style="margin-top:8px">
-            <div class="lbl"><span>弯曲半径 R (mm)</span><span class="val" id="manifold-radius-value">15.0</span></div>
-            <input aria-label="弯曲半径 R (mm) 15.0" type="range" id="manifold-radius" min="8" max="30" value="15" step="0.5">
+          <div id="manifold-radius-row" style="margin:8px 0 4px">
+            <div class="lbl"><span>弯曲半径 R (mm)</span><span class="val" id="manifold-radius-value">3.0</span></div>
+            <input aria-label="弯曲半径 R (mm) 3.0" type="range" id="manifold-radius" min="1" max="200" value="3" step="0.5">
+            <div class="field-note" id="manifold-radius-note" style="margin-top:2px">R 为真实毫米半径（按当前试样的 mm/弧度换算后映射）。滑块下限随当前设计抬到防折叠阈值之上。</div>
           </div>
-          <div class="field-note">非欧度规空间映射：对生成的封闭网格做顶点级连续弯曲（圆柱 / 环面 / 双曲径向 / 应力线各向异性）。水密性与流形性质由映射的单射性构造保证；圆柱需 R 大于域半宽，环面需满足双半径约束。</div>
+          <div class="field-note">非欧度规空间映射：对生成的封闭网格做顶点级连续弯曲（圆柱 / 环面 / 双曲径向 / 应力线各向异性）。水密性与流形性质由映射的单射性构造保证；圆柱需 R 大于试样半宽（mm），环面需满足双半径约束。</div>
         </div>
       </details>
 
