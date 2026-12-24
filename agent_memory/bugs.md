@@ -6,10 +6,10 @@
 
 ### 索引
 
-- **平台代码 / 算法**：SOLVE-1（残余）、R3-3、R3-8、R3-7 未动两项（GLB 单位 / `misorientedEdges`）；R3-2 残余（内置圆柱壁面 ≤1 体素外凸）；R3-9 残余（自然语言助手走水平集的路径未接容器掩码；外部容器下求解器 fail-closed 的界面提示未覆盖）；【12-24 新登记】门禁对 `main.ts` 内部布局的隐式耦合（见 A 节末）。
-- **CI / 测试**：CI-2 遗留 2（Windows 作业两个重浏览器门并发）、macOS 作业容量取消（间歇）、CI 的 Node 22 上单测步骤首跑未验证、【12-23】`gcode_slicer_audit` F5/F5b 红（口径待拍板）、CI 新作业 `linux-delivery-e2e` 远端未实跑。
+- **平台代码 / 算法**：SOLVE-1（残余）、R3-3、R3-8、R3-7 未动两项（GLB 单位 / `misorientedEdges`）；R3-2 残余（内置圆柱壁面 ≤1 体素外凸）；R3-9 残余（自然语言助手走水平集的路径未接容器掩码；外部容器下求解器 fail-closed 的界面提示未覆盖）；【12-24 新登记】门禁对 `main.ts` 内部布局的隐式耦合（见 A 节末）；【12-24 新登记·开放】外部容器裁剪网格的水密性依赖容器三角剖分（见 A 节）。
+- **CI / 测试**：CI-2 遗留 2（Windows 作业两个重浏览器门并发）、macOS 作业容量取消（间歇）、CI 的 Node 22 上单测步骤首跑未验证、CI 作业 `linux-delivery-e2e`（现 11 项，含 12-24 新增的分析卡冒烟步骤）远端未实跑；【12-24 新登记·低危】`gcode_slicer_audit` F4 与 `cae_mesh_audit` 写进系统临时目录的文件不清理（见 C 节）。
 - **标定 / 研究**：密实化段 EXPL 惯性滞后（协议升级待拍板）、p50 至 50% 仍观察不到 εd；【12-24 新登记】B1「T=5ms 口径不受惯性污染」只在 8 mm 的 k2 上验证，12 mm 未验证（见 B 节末）；三点重拟合见 `progress.md` B 节。
-- **待拍板**：R3-6 行尾、CLI 报告 meshPorosity 口径、CI-2 遗留 2、F5/F5b 口径、PBC 值是否入四级对标矩阵、平台是否披露各向异性；发布类见 `progress.md` D 节。
+- **待拍板**：R3-6 行尾、CLI 报告 meshPorosity 口径、CI-2 遗留 2、PBC 值是否入四级对标矩阵、平台是否披露各向异性；发布类见 `progress.md` D 节。
 - **跨机器 / 环境**：见 `progress.md` E 节。
 - **11 月及更早仍开放**（留在下文对应各节）：UI 屈服显示口径 50 vs 55（2026-11-29）、FVM 兜底轨双向失真（2026-11-14）、Pareto 扫描域 cs∈[2,5] 无 1（2026-10-24）、2026-10-02 修复轮后仍开放项一节、L-1~L-5 低危登记（2026-11-21）。
 
@@ -22,6 +22,7 @@
 - **P4 `153b5fa`**：B2 k3 收敛单点实跑——「适用域 k≥2」**不升级**（同口径 EXPL 下 k3 的 E\* 较 k2 高 5.4%，门槛 3%）；明细 `docs/fea-calibration.md`「B2 k 收敛单点实跑」。
 - **P5**（账本所在提交）：`main.ts` 5,261 → 3,727 行（三个控制器模块）；v1.5.0 升版与发行说明；门禁两处定位锚同步。
 - **【12-24 已修·过程缺陷】P5 受控抽出的落点错误**：生成脚本把宿主注入语句插进了对象字面量的方法体内（tsc 合法、加载期不执行），由一次性的卡片冒烟 A/B 对拍抓到（旧部署物成功、新构建报 `Cannot read properties of undefined (reading 'loadExperimentalFit')`），改为按内容定位 + AST 顶层语句断言后从备份重新生成，24/24 字段一致。教训见 `progress.md` 教训索引。
+- **【12-24 推送前轻量收口】**（Antigravity 独立复核 P0–P5 后授权；账本所在提交）：① `gcode_slicer_audit` F5 / F5b 销账——严格对拍改用闭合的 20 mm 立方盒壳（`mesh` 退出码 0、水密、包络 = 解析 8000 mm³ 写进前置条件；门槛 3% 不动，实测 0.96%），球壳降为 F5c（只对拍体素计数固相体积，≤2%，实测 1.17%），40 / 0；② 7 张分析卡运行期冒烟收编为常驻脚本 `tpms/.verify/analysis_cards_smoke.mjs`（14 断言），挂入 `linux-delivery-e2e`（10 → 11 项，不进 50 门 SCHEDULE）；③ B2 附录 A（证书运行）路径经复核接受，B2 判读定案（不升级）。
 
 ## 一、已定案边界（非缺陷 · 不可修或超范围 · 披露在案）
 
@@ -96,7 +97,12 @@
 
   8 次网格运行全部水密门未过（退出 3：开放边 0、非流形边 84–141）。层切与体素计数两列稳定（孔隙率 ≈ 0.60），**网格体积本身随分辨率漂移**——与 SOLVE-1（非闭合网格的割线校正反馈不可信；各档 iso 落点 −0.299～−0.354）同根，R3-3 球壳非水密同类。F5 只在 R64 单点取样，P1 前的通过含巧合成分，P1 的壁面取点改变了这个采样点。另：审计计数 `misorientedEdges` 在 P1 后由 0 变为 78（R64）/ 36（R96）；按 R3-7 披露它是索引空间、定向前观测，但它与网格体积偏低同向出现，是否为直接原因**未确认**。**待拍板**：(a) 维持现状（门禁红，等 SOLVE-1 / 球壳非水密根治）；(b) 网格非水密（退出 3）时改以体素计数体积为参照（层切 vs 体素计数偏差 0.04%–1.17%），mesh 对拍留给水密容器用例；(c) 调容差——不建议（单点容差对这种量级的漂移没有判别力）。本轮未改判据、未改 P1 代码。
 
+  【12-24 已销账·不回退 P1、不放宽 3%】严格对拍（≤3%）的基准容器换成闭合的 20 mm 立方盒壳，并把「`mesh` 退出码 0 + 水密（开放边 / 非流形边 / 退化面全 0）+ 包络 = 解析 8000 mm³」写成 F5 / F5b 的前置条件（gyroid k2/R64/p0.6 实测偏差 0.96%；立方壳在 k4/R48/p0.75、k3/R96/p0.75、k4/R64/p0.75 三组同样水密）；球壳保留为 F5c，只对拍同模型体素计数固相体积（≤2%，实测 1.17%；`periods` 与 `--physical-scale container` 双口径各一条）。断言 38 → 40，守卫 37 → 40。残余边界见下一条。
+
+- **【12-24 新登记·开放】外部容器裁剪网格的水密性依赖容器三角剖分（成因未确认，未修）**：`mesh --container-mesh` 的水密门对「同一形状怎么三角化」敏感——20 mm 立方壳只把六个面的对角线换成另一种切法（顶点、外向缠绕不变），gyroid k2/R64/p0.6、k4/R48/p0.75、k3/R96/p0.75、k4/R64/p0.75 四组全部由「退出 0、非流形边 0」变成「退出 3、非流形边 31–76」；二十面体球壳（细分 3）前三组均为退出 3（非流形边 60–141）。后果：这类容器过不了水密门、STL 被拒产（fail-closed，不交付破网格），`mesh_container_units_check` 的正例恰用水密的那一种剖分。候选成因（均未确认）：① 容器壁 crossing 的亚格距交点掐 pinch，9b 短边焊接未覆盖 meshSdf 路径（C1 圆柱同类）；② `computeMeshSDF` 的 +x 扫描线恰好穿过容器三角形的公共边时两个三角形都计数（`inside = wsum !== 0`），入口面与出口面的对角线方向不一致时壁外整行节点被误判为容器内。修法候选：9b 焊接扩展到 meshSdf 路径，或扫描线奇偶去重——都要动平台几何代码，须重建 `docs/platform` 并整轮回归，属 src 批。
+
 - **【12-24 新登记·披露】门禁对 `main.ts` 内部布局的隐式耦合**：`manifold_audit` 用段头注释给 `applyGeometry` 的源码区间定界、`parity_math` 把 `main.ts` 与控制器源码拼成合集查字符串——都是按文本位置读源码的门。P5 搬迁后两处定位锚各红一次（25/1、336/1），已同步（`applyGeometry` 改按函数自身闭合括号定界；合集并入 `build-orchestrator.ts`），断言内容不变。同类耦合是否还有别处未系统排查——最终工作树上 50 门套件 49/50（唯一红项是 F5/F5b）是仅有的一次整体验证；以后再搬 `main.ts` 里的代码，先 grep `tpms/.verify/` 里读它的门。
+  【12-24】推送前收口所在工作树整轮复跑 50 / 50（F5 / F5b 销账后），整体验证不再只有一次；「同类耦合还有别处否」仍未系统排查。
 
 ### B. 标定 / 研究（`sim/`）
 
@@ -117,11 +123,14 @@
   【12-22】未动；判定这类失败前先跑纯树对照。纯 `release/v1.4.0` 上四遍一败（`scale_ui_e2e` U4 / U7 / U8），`wizard_card` 每次都败（`#wiz-prev` 点击卡 30 s）。
 - schema_check spawnSync 无 timeout：残留 _schema_tmp_*.stl 或脏环境可导致本地长挂（CI 无此问题）；复现时先清 tpms/agent/_schema_tmp_*.stl
 - **【12-23】`gcode_slicer_audit` F5/F5b 自 `8097fa0`（P1）起红（36/2）**：根因与取证见 A 节「外部容器网格体积口径不可靠」；50 门套件里该项在 P1 之后预期为红，判读 CI / 套件结果时先对这条。
+  【12-24 已销账】F5 / F5b 改基准容器并加水密前置条件后 40 / 0；不再预期为红。
 - **【12-22 新登记】macOS 作业被 GitHub 容量取消（间歇）**：main run 51042052826（#526，`7d3d97f`）的 macOS 作业排队 15 min 后被取消（注解「The job was not acquired by Runner of type hosted even after multiple attempts」「Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times」）；Ubuntu / Windows 两个作业通过，但整 run 被判 failure，README 徽章转红。下一次 #527 排队 5 min 后拿到 runner，三平台通过。处置：用户在网页「Re-run failed jobs」；判红前先逐作业读 conclusion。另：workflow 带 `concurrency.cancel-in-progress`，往 main 推送会取消同 ref 在跑的 run。
 - **【12-22 新登记】单测步骤在 CI 的 Node 22 上首跑未验证**：`ci.yml` 新步骤「Platform unit tests (node:test)」只在宿舍机 Node 26.3.1 实跑过（14 / 14）。它依赖 Node 原生类型剥离（22.18 起默认开启）与 `module.registerHooks`（22.15 起）；CI 的 `node-version: 22` 取最新 22.x，预期可用，但未实测。首推后若该步红，先看是否 Node 版本 / 类型剥离报错。
 - **【12-22 新登记·观察】Comparison Lab「回填到 3D 视口」后的主线程长任务（软件渲染下放大；未修，src 批待拍板）**：宿舍机 Chrome 159 + Playwright 的 SwiftShader 软件渲染参数（`--use-angle=swiftshader`；renderer 实测 `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))`）下，回填后主线程卡住约 30–45 s，三次运行量级一致——Gyroid · P60（高清帧 11.8 万三角）≈ 30 s、Diamond · P60（14.2 万）≈ 35 s、Octet 桁架 · P60（20.2 万）≈ 42 s；期间回填按钮禁用（`restoring`）、对比台抽屉的 CSS 过渡不推进、截图与点击超时。**对照**：同量级设计改为手动改参（孔隙率 75→62、切族 gyroid→diamond），L2 + 高清 + 同 R 割线校正三次构建 2–4 s 内 settled，主线程卡顿 ≤ 2 s。**剖析**（CDP `Profiler`，5 ms 采样；一次回填 wall 41.4 s，其中 (idle) 13.5 s）：`toDataURL` 10.8 s、`getShaderInfoLog` 10.6 s、`getProgramInfoLog` 4.8 s——约 26 s 花在同步 WebGL 往返上，重建本身 2.1 s 已 settled。**归因**：回填路径的 `captureThumbnail()`（`composer.render()` + `drawImage(WebGL 画布)` + 480 宽 `toDataURL`）及其触发的着色器程序编译 / 链接状态查询（页面空闲时单独计时：`drawImage` 12 ms、`toDataURL` 2.5 s）。**未确认**：真 GPU 上的耗时（未测，预期百毫秒级）；`getShaderInfoLog` 的具体调用点未逐行读码核对。读数与帧档位不受影响（终态仍为高清档）。**处置方向**：缩略图抓取改为等一帧后再做并换异步编码（`OffscreenCanvas.convertToBlob`）；评估生产构建关闭 `renderer.debug.checkShaderErrors`。
 
 - **【12-24 新登记·建议】卡片冒烟对拍未纳入常驻门禁**：P5 受控抽出的落点错误（见顶部「本批销账」）tsc 与逐字符对拍都查不出，靠一次性的「旧部署物 vs 新构建」卡片冒烟 A/B（7 张卡的结果文本 + canvas 像素哈希，24 个字段）抓到；该脚本未入库。是否收编为常驻门（或并入 `build_binding_e2e`）待拍板。另：CI 新作业 `linux-delivery-e2e` 在本机同序实跑 10/10，但远端未实跑（本地提交未推送）。
+  【12-24 已收编】常驻脚本 `tpms/.verify/analysis_cards_smoke.mjs`（14 断言：C0 首建终态、C1–C7 七张卡逐一触发并断言输出区读数 / 画布由空白变为有图、Z 零 pageerror / console.error），挂 `ci.yml` 的 `linux-delivery-e2e` 独立步骤（10 → 11 项），不进 50 门 SCHEDULE；`TPMS_E2E_DEPLOY` 指定部署物、`TPMS_CARDS_TIMEOUT_SCALE` 放大慢机等待预算。
+- **【12-24 登记·低危】`gcode_slicer_audit` 的临时文件清理失效（另 `cae_mesh_audit` 一处不清理）**：F4 节 `unlinkSync(js.file)`——`slice` 的 JSON 里没有 `file` 字段（文件清单在 `js.files[]`；`mesh` 的 JSON 才有 `file`），异常被 `catch {}` 吞掉，每次运行在系统临时目录留下 `tpms_f_cyl_<pid>.svg` 与 `tpms_f_cyl_<pid>_m.stl`；12-24 之前 F5 / F5b 节是同款写法（留 `.svg` / `_c.svg` / `tpms_f_ico_<pid>.stl`）。`cae_mesh_audit.mjs` 的 `tpms_f_rg_<pid>.stl` 写进临时目录后完全不删。清理前本机系统临时目录累计 125 个（F4 50、旧 F5 / F5b 57、`cae_mesh_audit` 18），已清。F5 节 12-24 重写时已改用 `files[]`；F4 与 `cae_mesh_audit` 未动（范围外）。另：README 与 SCHEDULE 标注的该门「32 断言」是 10 月的旧值（现 40）。
 
 ### D. 待拍板
 

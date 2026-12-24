@@ -130,7 +130,7 @@ jobs:
       # 弃用 `| tee`：GH bash 自带 -e -o pipefail，长输出下 tee 偶发 EPIPE 会让全绿套件
       # 被判 exit 1（2026-09-24~28 连续四天随机平台假红实录，macOS #216 日志 45/45 全绿
       # 但步骤 exit 1 实锤）。输出直落文件 + 完整日志进 artifact + 尾部内联展示。
-      # 注：Linux 10 项交付与浏览器专项已拆入下方并行作业 `linux-delivery-e2e`（CI-1 闭环），
+      # 注：Linux 11 项交付与浏览器专项已拆入下方并行作业 `linux-delivery-e2e`（CI-1 闭环；2026-12-24 增分析卡冒烟），
       # 主套件 `run_ci_suite` 门数保持不变。
       - name: Run 50-gate suite
         working-directory: tpms/tpms-platform
@@ -159,13 +159,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 【CI-1 闭环】Linux 10 项交付与浏览器专项拆为独立并行作业，与 50 门 `test` 作业同时启动，
-  # 将单次 push 的 Linux 总等待时间从 ~65 min 压半至 ~30–35 min（主套件 run_ci_suite 门数不变）：
+  # 【CI-1 闭环】Linux 交付与浏览器专项拆为独立并行作业，与 50 门 `test` 作业同时启动，
+  # 将单次 push 的 Linux 总等待时间从 ~65 min 压半至 ~30–35 min（主套件 run_ci_suite 门数不变）。共 11 项：
   #   scenario_contract_check / wizard_card_check / delivery_consistency_check / check_delivery_test /
   #   delivery_zip_e2e / scale_consistency_check (TPMS_SCALE_QUICK=1) / scale_ui_e2e /
   #   mesh_container_units_check (TPMS_CONTAINER_QUICK=1) / build_binding_e2e / export_snapshot_e2e
+  #   analysis_cards_smoke（2026-12-24 增，独立步骤：部署产物上 7 张分析卡运行期冒烟；不进 50 门 SCHEDULE）
   linux-delivery-e2e:
-    name: ubuntu-latest · delivery & E2E (10 checks)
+    name: ubuntu-latest · delivery & E2E (11 checks)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     defaults:
@@ -216,3 +217,9 @@ jobs:
           TPMS_CONTAINER_QUICK=1 node tpms/.verify/mesh_container_units_check.mjs
           node tpms/.verify/build_binding_e2e.mjs
           node tpms/.verify/export_snapshot_e2e.mjs
+
+      - name: Analysis cards runtime smoke (7 cards on the deployed artifact)
+        # 托管机比开发机慢：等待预算 ×2 留余量（预算只在条件迟迟不满足时才用满，正常路径不增加时长）
+        env:
+          TPMS_CARDS_TIMEOUT_SCALE: '2'
+        run: node tpms/.verify/analysis_cards_smoke.mjs

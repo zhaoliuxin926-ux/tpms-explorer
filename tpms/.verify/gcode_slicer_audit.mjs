@@ -165,8 +165,114 @@ console.log('\n[E] gyroid 真实网格（R=16）');
       'dev=' + (Number.isFinite(dev) ? (dev * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (js ? js.slicedVolumeMm3.toFixed(3) : '?') + ' mesh=' + (Number.isFinite(meshVol) ? meshVol.toFixed(3) : '?'));
     if (js) { try { unlinkSync(js.file); unlinkSync(pre + '_m.stl'); } catch { /* */ } }
   }
+  // ── F5/F5b/F5c. 外部 STL 容器（C5 mesh SDF 区间裁剪）与网格发散体积 / 体素计数体积对拍 ──
+  // 【2026-12-24 根治 F5/F5b 红灯】严格对拍（≤3%）的基准容器由二十面体球壳换成 20 mm 立方盒壳：
+  //   · 发散体积只对闭合网格有定义。球壳的裁剪网格不闭合——P1（8097fa0）前后、R48~R128 八次 mesh 运行全部 exit 3
+  //     （开放边 0、非流形边 84~141；gyroid k2/R64/p0.6 实测 141，不产出 STL），其发散体积随分辨率漂移（对层切：
+  //     P1 前 0.4%~32.2%，P1 后 3.2%~14.7%）。非闭合网格的发散体积不是任何实体的体积，不能作层切的真值——
+  //     旧 F5/F5b 正是拿它当参照且不查 mesh 退出码：P1 前在 R64 单点 1.83% 通过含巧合成分，P1 的壁面取点（R3-2）
+  //     把该采样点移到 3.23% 即红。非流形成因未确认。
+  //   · 立方盒壳（12 三角，轴对齐，与 mesh_container_units_check 的 box20 正典样本逐面同构）实测 mesh exit 0、
+  //     水密、包络 = 解析 8000 mm³（gyroid k2/R64/p0.6、k4/R48/p0.75、k3/R96/p0.75、k4/R64/p0.75 四组皆然）。水密与
+  //     包络解析值写进 F5/F5b 的前置条件，门槛 ≤3% 不动；同一立方壳换一条面对角线即出 31~76 条非流形边（exit 3），
+  //     故前置条件不是装饰——水密性随容器剖分而变，须逐次实测。
+  //   · 球壳保留为 F5c：只对拍同模型体素计数固相体积（≤2%），不再引用其网格发散体积。
+  /** 顶点坐标表 + 三角索引 → 二进制 STL（面法线 = 叉积归一）；F5 立方壳与 F5c 球壳共用 */
+  const binStl = (pos, idx) => {
+    const tris = idx.length / 3, buf = Buffer.alloc(84 + tris * 50);
+    buf.writeUInt32LE(tris, 80); let o = 84;
+    for (let t = 0; t < tris; t++) {
+      const [a, b, c] = [idx[t * 3] * 3, idx[t * 3 + 1] * 3, idx[t * 3 + 2] * 3];
+      const u = [pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]];
+      const w = [pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]];
+      const nn = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const l = Math.hypot(...nn) || 1;
+      buf.writeFloatLE(nn[0] / l, o); buf.writeFloatLE(nn[1] / l, o + 4); buf.writeFloatLE(nn[2] / l, o + 8); o += 12;
+      for (const i of [a, b, c]) { buf.writeFloatLE(pos[i], o); buf.writeFloatLE(pos[i + 1], o + 4); buf.writeFloatLE(pos[i + 2], o + 8); o += 12; }
+      o += 2;
+    }
+    return buf;
+  };
+  const pct = (x) => (Number.isFinite(x) ? (x * 100).toFixed(2) + '%' : 'n/a');
+  const f3 = (x) => (Number.isFinite(x) ? x.toFixed(3) : '?');
+  /**
+   * 尺度披露互核（slice 默认口径 ↔ mesh 容器原文件口径），返回把 mesh 实体体积换算到 slice 口径的因子
+   * periods ÷ 2d（取自两侧 JSON 披露字段并与解析值互核，不是自由参数）；披露不一致返回 NaN。
+   * 【2026-12-20 第三轮】mesh 命令已按容器原文件毫米尺度报告包络与孔隙率（envelopeVolume = 容器封闭体积 mm³）；
+   * slice 按任务书 T1-3 保留既有兼容口径「voxel 域全宽 = periods mm」并披露尺度来源。两者不再同尺度：须先把
+   * mesh 实体体积换算到 slice 口径再比。旧断言（直接比体积）在修复前成立，只因 mesh 的包络也用 legacy 尺度；
+   * 修复后直接比较的失败证据：第三轮运行目录 logs/t4f-run-ci-suite.log（F5 dev=99.91%，slice=1.434 mesh=1642.288）。
+   * 容差 3% 未动。
+   */
+  const meshToSliceScale = (js, jm, axisMm) => {
+    const ps = js && js.physicalScale, pc = jm && jm.container, co = ps && ps.containerOriginal;
+    if (!(ps && pc && co && jm.scaleMmPerWc > 0)) return NaN;
+    const domainMm = axisMm / 0.95;   // 容器最长轴 axisMm → d = (axisMm/2)/0.95，域宽 2d
+    const kScale = ps.domainWidthMm / co.domainWidthMm;
+    const ok = ps.source === 'periods-convention' && pc.source === 'external-stl'
+      && Math.abs(ps.domainWidthMm - 2) <= 1e-12                              // slice 口径：域全宽 = periods mm（本节 periods=2）
+      && Math.abs(co.domainWidthMm - domainMm) <= 1e-9                        // slice 披露的容器域宽 = 解析 2d
+      && Math.abs(pc.domainWidthMm - co.domainWidthMm) <= 1e-9                // mesh 与 slice 披露同一容器尺度
+      && Math.abs(2 * Math.PI * jm.scaleMmPerWc - pc.domainWidthMm) <= 1e-9   // mesh：mm/wc = d/π
+      && Math.abs(kScale - 2 / domainMm) <= 1e-12;                            // 换算因子 = periods ÷ 2d
+    return ok ? kScale : NaN;
+  };
+  /** mesh 水密门的实测摘要（退出码 + 索引空间三硬指标），进断言明细留证 */
+  const meshGateNote = (rm, jm) => 'meshExit=' + rm.status + ' 水密=' + (jm && jm.audit
+    ? jm.watertight + '（开放边 ' + jm.audit.openEdges + '/非流形边 ' + jm.audit.nonManifoldEdges + '/退化面 ' + jm.audit.degenTris + '）'
+    : '无 JSON');
+
   {
-    // C5：icosphere（正二十面体细分球——无极区伪影，lat-long 球极区焊接有 nm=48 固有伪影）
+    // F5/F5b 基准容器：20 mm 立方盒壳（每面 2 三角，外向缠绕；mesh_container_units_check.mjs boxTris(10,10,10) 逐面同构）
+    const H = 10;   // 半边长 mm（最长轴 20 mm；容器最长轴占 wc 域全宽的 0.95 → d = H/0.95）
+    const pos = [], idx = [];
+    for (const q of [
+      [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]],
+      [[-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1]],
+      [[-1, 1, -1], [-1, 1, 1], [1, 1, 1], [1, 1, -1]],
+      [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]],
+      [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]],
+      [[-1, -1, -1], [-1, 1, -1], [1, 1, -1], [1, -1, -1]],
+    ]) {
+      const v = q.map(([x, y, z]) => { pos.push(x * H, y * H, z * H); return pos.length / 3 - 1; });
+      idx.push(v[0], v[1], v[2], v[0], v[2], v[3]);
+    }
+    const stl = join(tmpdir(), 'tpms_f_box_' + process.pid + '.stl');
+    writeFileSync(stl, binStl(pos, idx));
+    const pre = join(tmpdir(), 'tpms_f_c5_' + process.pid);
+    const base = ['--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--container-mesh', stl];
+    const rs = run('slice', ...base, '--layers', '160', '--out', pre, '--json');
+    // 【2026-12-21 补做批】--physical-scale container：层切与 mesh 同为容器原文件毫米尺度，直接比较（不再手工换算）
+    const rc = run('slice', ...base, '--layers', '160', '--physical-scale', 'container', '--out', pre + '_c', '--json');
+    const rm = run('mesh', ...base, '--out', pre + '_m.stl', '--json');
+    let js = null, jc = null, jm = null;
+    try { js = JSON.parse(rs.stdout); } catch { /* */ }
+    try { jc = JSON.parse(rc.stdout); } catch { /* */ }
+    try { jm = JSON.parse(rm.stdout); } catch { /* */ }
+    const kScale = meshToSliceScale(js, jm, 2 * H);
+    // 真值前置条件：mesh 退出 0 且水密（索引空间三硬指标全 0），且包络 = 立方壳解析体积 (2H)³
+    const closedOk = rm.status === 0 && !!jm && jm.watertight === true && !!jm.audit
+      && jm.audit.openEdges === 0 && jm.audit.nonManifoldEdges === 0 && jm.audit.degenTris === 0
+      && !!jm.envelopeVolume && Math.abs(jm.envelopeVolume / Math.pow(2 * H, 3) - 1) <= 1e-9;
+    const meshSolidC = closedOk ? (1 - jm.porosityEstimate) * jm.envelopeVolume : NaN;   // 闭合网格发散固相体积（容器原文件 mm³）
+    const meshVol = Number.isFinite(kScale) ? meshSolidC * Math.pow(kScale, 3) : NaN;     // 换算到 slice 默认口径
+    const dev = js && Number.isFinite(meshVol) ? Math.abs(js.slicedVolumeMm3 - meshVol) / meshVol : NaN;
+    check('F5 C5 mesh 容器（20 mm 立方壳）直接层切 ≡ 闭合网格发散×散度包络（SDF 区间裁剪，periods 口径换算 ≤3%）',
+      rs.status === 0 && closedOk && Number.isFinite(kScale) && Number.isFinite(dev) && dev <= 0.03,
+      'dev=' + pct(dev) + ' slice=' + f3(js && js.slicedVolumeMm3) + ' mesh→slice=' + f3(meshVol)
+      + '（mesh 容器口径 ' + f3(meshSolidC) + ' mm³ × (' + (Number.isFinite(kScale) ? kScale.toFixed(6) : '?') + ')³；' + meshGateNote(rm, jm)
+      + ' 包络=' + f3(jm && jm.envelopeVolume) + '/' + Math.pow(2 * H, 3) + ' mm³；尺度披露' + (Number.isFinite(kScale) ? '一致' : '不一致') + '）');
+    const alignOk = !!(jc && jm && jm.container && jc.physicalScale.source === 'external-stl-container' && Math.abs(jc.physicalScale.domainWidthMm - jm.container.domainWidthMm) <= 1e-9);
+    const devC = jc && Number.isFinite(meshSolidC) ? Math.abs(jc.slicedVolumeMm3 - meshSolidC) / meshSolidC : NaN;
+    check('F5b C5 mesh 容器层切 --physical-scale container ≡ 闭合网格发散×散度包络（同尺度直接比较 ≤3%）',
+      rc.status === 0 && closedOk && alignOk && Number.isFinite(devC) && devC <= 0.03,
+      'dev=' + pct(devC) + ' slice=' + f3(jc && jc.slicedVolumeMm3) + ' mesh=' + f3(meshSolidC) + ' mm³；' + meshGateNote(rm, jm)
+      + ' 包络=' + f3(jm && jm.envelopeVolume) + '/' + Math.pow(2 * H, 3) + ' mm³；尺度披露' + (alignOk ? '同为容器原文件' : '不一致'));
+    for (const file of [stl, pre + '_m.stl', ...(js ? js.files.map((x) => x.file) : []), ...(jc ? jc.files.map((x) => x.file) : [])]) { try { unlinkSync(file); } catch { /* */ } }
+  }
+
+  {
+    // C5 icosphere（正二十面体细分球——无极区伪影，lat-long 球极区焊接有 nm=48 固有伪影）：F5c 非闭合容器
     const t0 = (1 + Math.sqrt(5)) / 2;
     let verts = [[-1, t0, 0], [1, t0, 0], [-1, -t0, 0], [1, -t0, 0], [0, -1, t0], [0, 1, t0], [0, -1, -t0], [0, 1, -t0], [t0, 0, -1], [t0, 0, 1], [-t0, 0, -1], [-t0, 0, 1]];
     let faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
@@ -182,61 +288,33 @@ console.log('\n[E] gyroid 真实网格（R=16）');
     const RR = 10;
     const pos = []; for (const v of verts) pos.push(v[0] * RR, v[1] * RR, v[2] * RR);
     const idx = []; for (const fc of faces) idx.push(...fc);
-    const tris = idx.length / 3, buf = Buffer.alloc(84 + tris * 50);
-    buf.writeUInt32LE(tris, 80); let o = 84;
-    for (let t = 0; t < tris; t++) {
-      const [a, b, c] = [idx[t * 3] * 3, idx[t * 3 + 1] * 3, idx[t * 3 + 2] * 3];
-      const u = [pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]];
-      const w = [pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]];
-      const nn = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-      const l = Math.hypot(...nn) || 1;
-      buf.writeFloatLE(nn[0] / l, o); buf.writeFloatLE(nn[1] / l, o + 4); buf.writeFloatLE(nn[2] / l, o + 8); o += 12;
-      for (const i of [a, b, c]) { buf.writeFloatLE(pos[i], o); buf.writeFloatLE(pos[i + 1], o + 4); buf.writeFloatLE(pos[i + 2], o + 8); o += 12; }
-      o += 2;
-    }
-
     const stl = join(tmpdir(), 'tpms_f_ico_' + process.pid + '.stl');
-    writeFileSync(stl, buf);
-    const pre = join(tmpdir(), 'tpms_f_c5_' + process.pid);
-    const rs = run('slice', '--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--layers', '160', '--container-mesh', stl, '--out', pre, '--json');
+    writeFileSync(stl, binStl(pos, idx));
+    const pre = join(tmpdir(), 'tpms_f_c5ico_' + process.pid);
+    const base = ['--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--layers', '160', '--container-mesh', stl];
+    const rs = run('slice', ...base, '--out', pre, '--json');
+    const rc = run('slice', ...base, '--physical-scale', 'container', '--out', pre + '_c', '--json');
     const rm = run('mesh', '--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--container-mesh', stl, '--out', pre + '_m.stl', '--json');
-    let js = null, jm = null;
+    let js = null, jc = null, jm = null;
     try { js = JSON.parse(rs.stdout); } catch { /* */ }
-    try { jm = JSON.parse(rm.stdout); } catch { /* */ }
-    // 【2026-12-20 第三轮】mesh 命令已按容器原文件毫米尺度报告包络与孔隙率（envelopeVolume = 容器封闭体积 mm³）；slice 按任务书
-    // T1-3 保留既有兼容口径「voxel 域全宽 = periods mm」并披露尺度来源。两者不再同尺度：先按两侧 JSON 披露的域宽把 mesh 实体
-    // 体积换算到 slice 口径再比（因子 = periods ÷ 容器原文件域宽 2d，取自披露字段并与解析值互核，不是自由参数）。
-    // 旧断言（直接比体积）在修复前成立，只因 mesh 的包络也用 legacy 尺度；修复后直接比较的失败证据：第三轮运行目录
-    // logs/t4f-run-ci-suite.log（F5 dev=99.91%，slice=1.434 mesh=1642.288）。容差 3% 未动。
-    const ps = js && js.physicalScale, pc = jm && jm.container, co = ps && ps.containerOriginal;
-    const domainMm = 2 * RR / 0.95;   // 容器最长轴 20 mm → d = RR/0.95，域宽 2d
-    const kScale = co && co.domainWidthMm > 0 ? ps.domainWidthMm / co.domainWidthMm : NaN;
-    const scaleOk = !!(ps && pc && co && ps.source === 'periods-convention' && pc.source === 'external-stl'
-      && Math.abs(ps.domainWidthMm - 2) <= 1e-12                                   // slice 口径：域全宽 = periods mm
-      && Math.abs(co.domainWidthMm - domainMm) <= 1e-9                             // slice 披露的容器域宽 = 解析 2d
-      && Math.abs(pc.domainWidthMm - co.domainWidthMm) <= 1e-9                     // mesh 与 slice 披露同一容器尺度
-      && Math.abs(2 * Math.PI * jm.scaleMmPerWc - pc.domainWidthMm) <= 1e-9        // mesh：mm/wc = d/π
-      && Math.abs(kScale - 2 / domainMm) <= 1e-12);                                // 换算因子 = periods ÷ 2d
-    const meshVol = scaleOk && jm.envelopeVolume ? (1 - jm.porosityEstimate) * jm.envelopeVolume * Math.pow(kScale, 3) : NaN;
-    const dev = js && Number.isFinite(meshVol) ? Math.abs(js.slicedVolumeMm3 - meshVol) / meshVol : NaN;
-    check('F5 C5 mesh 容器直接层切 ≡ mesh 发散×散度包络（SDF 区间裁剪 ≤3%）',
-      rs.status === 0 && scaleOk && js && Number.isFinite(meshVol) && dev <= 0.03,
-      'dev=' + (Number.isFinite(dev) ? (dev * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (js ? js.slicedVolumeMm3.toFixed(3) : '?')
-      + ' mesh→slice=' + (Number.isFinite(meshVol) ? meshVol.toFixed(3) : '?')
-      + '（mesh 容器口径 ' + (jm && jm.envelopeVolume ? ((1 - jm.porosityEstimate) * jm.envelopeVolume).toFixed(3) : '?') + ' mm³ × (' + (Number.isFinite(kScale) ? kScale.toFixed(6) : '?') + ')³；尺度披露' + (scaleOk ? '一致' : '不一致'));
-    // 【2026-12-21 补做批】--physical-scale container：层切与 mesh 同为容器原文件毫米尺度，直接比较（不再手工换算）
-    const rc = run('slice', '--type', 'gyroid', '--porosity', '0.6', '--resolution', '64', '--periods', '2', '--layers', '160', '--container-mesh', stl, '--physical-scale', 'container', '--out', pre + '_c', '--json');
-    let jc = null;
     try { jc = JSON.parse(rc.stdout); } catch { /* */ }
-    const meshVolContainer = jm && jm.envelopeVolume ? (1 - jm.porosityEstimate) * jm.envelopeVolume : NaN;
-    const devC = jc && Number.isFinite(meshVolContainer) ? Math.abs(jc.slicedVolumeMm3 - meshVolContainer) / meshVolContainer : NaN;
-    const alignOk = !!(jc && pc && jc.physicalScale.source === 'external-stl-container' && Math.abs(jc.physicalScale.domainWidthMm - pc.domainWidthMm) <= 1e-9);
-    check('F5b C5 mesh 容器层切 --physical-scale container ≡ mesh 发散×散度包络（同尺度直接比较 ≤3%）',
-      rc.status === 0 && alignOk && Number.isFinite(devC) && devC <= 0.03,
-      'dev=' + (Number.isFinite(devC) ? (devC * 100).toFixed(2) + '%' : 'n/a') + ' slice=' + (jc ? jc.slicedVolumeMm3.toFixed(3) : '?')
-      + ' mesh=' + (Number.isFinite(meshVolContainer) ? meshVolContainer.toFixed(3) : '?') + ' mm³；尺度披露' + (alignOk ? '同为容器原文件' : '不一致'));
-    if (jc) { try { unlinkSync(jc.file); } catch { /* */ } }
-    if (js) { try { unlinkSync(js.file); unlinkSync(pre + '_m.stl'); unlinkSync(stl); } catch { /* */ } }
+    try { jm = JSON.parse(rm.stdout); } catch { /* */ }
+    // 参照 = 同模型体素计数固相体积（solidCount × h³，另一离散口径）。本容器的裁剪网格不闭合（见上方 mesh 水密门摘要）：
+    // (1 − porosityEstimate) × envelopeVolume 不是任何实体的体积，不得拿来当真值（旧 F5/F5b 的 3.23% 偏差即由此而来）。
+    const voxDev = (j) => (j && j.voxelVolumeMm3 > 0 && Number.isFinite(j.slicedVolumeMm3)) ? Math.abs(j.slicedVolumeMm3 - j.voxelVolumeMm3) / j.voxelVolumeMm3 : NaN;
+    const kScale = meshToSliceScale(js, jm, 2 * RR);
+    const devP = voxDev(js);
+    check('F5c C5 icosphere 容器直接层切 ≡ 体素计数固相体积（SDF 区间裁剪 ≤2%；非闭合网格的发散体积不作真值）',
+      rs.status === 0 && Number.isFinite(kScale) && Number.isFinite(devP) && devP <= 0.02,
+      'dev=' + pct(devP) + ' slice=' + f3(js && js.slicedVolumeMm3) + ' voxel=' + f3(js && js.voxelVolumeMm3)
+      + '；' + meshGateNote(rm, jm) + '；尺度披露' + (Number.isFinite(kScale) ? '一致' : '不一致'));
+    // 【2026-12-21 补做批】--physical-scale container：层切切到容器原文件毫米尺度（与 mesh 的 STL、平台层切预览同口径）
+    const alignOk = !!(jc && jm && jm.container && jc.physicalScale.source === 'external-stl-container' && Math.abs(jc.physicalScale.domainWidthMm - jm.container.domainWidthMm) <= 1e-9);
+    const devC = voxDev(jc);
+    check('F5c C5 icosphere 容器层切 --physical-scale container ≡ 体素计数固相体积（同尺度 ≤2%）',
+      rc.status === 0 && alignOk && Number.isFinite(devC) && devC <= 0.02,
+      'dev=' + pct(devC) + ' slice=' + f3(jc && jc.slicedVolumeMm3) + ' voxel=' + f3(jc && jc.voxelVolumeMm3) + ' mm³；尺度披露' + (alignOk ? '同为容器原文件' : '不一致'));
+    for (const file of [stl, pre + '_m.stl', ...(js ? js.files.map((x) => x.file) : []), ...(jc ? jc.files.map((x) => x.file) : [])]) { try { unlinkSync(file); } catch { /* */ } }
   }
 }
 
@@ -448,7 +526,7 @@ console.log('\n[F8] 制造几何检查（体素级：壁厚双口径/孔喉/封�
 }
 
 console.log(`\nRESULT: ${passCount} PASS / ${failCount} FAIL`);
-  if (passCount < 37) { console.error('GUARD FAIL: 断言执行数 ' + passCount + ' < 基线 37（F7 +10 / F8 制造几何检查 +5，2026-10-24）'); process.exit(1); }
+  if (passCount < 40) { console.error('GUARD FAIL: 断言执行数 ' + passCount + ' < 基线 40（F7 +10 / F8 制造几何检查 +5，2026-10-24；F5b +1，2026-12-21；F5c 非闭合容器体素对拍 +2，2026-12-24）'); process.exit(1); }
 if (failCount > 0) {
   console.log('失败项:');
   for (const f of failures) console.log('  ✗ ' + f);
